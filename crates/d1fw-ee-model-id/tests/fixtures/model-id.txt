@@ -1,0 +1,48 @@
+# End-effector model id cases (validate): one per line, "accept " or "refuse "
+# and the value, to the end of the line. The grammar is <maker>/<model>, each
+# segment ^[a-z0-9][a-z0-9-]*$, at most 64 bytes in all. An alias
+# (aliases.txt) is refused here: validate takes the grammar only. This file is
+# read by the Rust crate (crates/d1fw-ee-model-id/tests/fixtures.rs) and the
+# Python module (python/test_d1_ee_model_id.py): both are held to the same
+# verdicts.
+accept robotera/xhand1-lite
+accept robotera/xhand1
+accept wuji/wujihand2
+accept leadshine/dh116s
+accept ag/ag-100-100
+accept linkerbot/o30
+accept damiao/v1-1
+accept damiao/v1-2
+accept acme/g1
+accept acme/two-finger-g2
+accept 0/0
+accept a/b
+accept 3m/x-1
+accept a-/b
+accept a--b/c
+accept vvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+refuse vvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+refuse
+refuse /
+refuse robotera
+refuse robotera/
+refuse /xhand1-lite
+refuse robotera//xhand1-lite
+refuse robotera/xhand1/lite
+refuse robotera/xhand1_lite
+refuse robotera_x/hand
+refuse Robotera/xhand1-lite
+refuse robotera/XHand1-Lite
+refuse -robotera/xhand1-lite
+refuse robotera/-xhand1-lite
+refuse robotera/xhand1.lite
+refuse robotera/xhand1 lite
+refuse robotera /xhand1-lite
+refuse robotera/xhand1-lite 
+refuse robotera.xhand1-lite
+refuse d1-firmware.end-effector.robotera.xhandlite
+refuse damiao-v1.1
+refuse damiao-v1.2
+refuse xhand1-lite
+refuse robotera/xhänd1
+refuse robotera\xhand1-lite

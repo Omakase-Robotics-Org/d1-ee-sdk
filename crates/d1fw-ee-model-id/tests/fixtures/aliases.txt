@@ -1,0 +1,8 @@
+# The alias table: ids published before the grammar, each with the id that
+# replaces it, "<alias> <canonical>" one per line. parse accepts an alias and
+# returns its canonical id for one major release of the SDK; validate refuses
+# it. The Rust crate's ALIASES and the Python module's ALIASES must equal this
+# file exactly, entry for entry.
+damiao-v1.1 damiao/v1-1
+damiao-v1.2 damiao/v1-2
+robotera/xhand1_lite robotera/xhand1-lite

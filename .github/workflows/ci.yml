@@ -49,6 +49,10 @@ jobs:
       - name: test
         run: cargo test --workspace --all-features --locked
 
+      # The Python twin of d1fw-ee-model-id, against the same fixtures.
+      - name: python model id
+        run: python3 -m unittest discover -s python -v
+
       # The provider template against this checkout: fmt, clippy, its
       # conformance run, and its manifest against the accepted descriptor.
       - name: template

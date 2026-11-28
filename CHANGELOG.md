@@ -6,6 +6,22 @@ versions follow `0.x` SemVer (README, "Versions").
 
 ## [Unreleased]
 
+### Added
+
+- `d1fw-ee-model-id` and `python/d1_ee_model_id.py`: the end-effector model
+  id, the descriptor's `model`, is `<maker>/<model>` with each segment
+  `[a-z0-9][a-z0-9-]*` and at most 64 bytes in all (`robotera/xhand1-lite`,
+  `wuji/wujihand2`, `leadshine/dh116s`). `validate` checks the grammar,
+  `parse` also accepts an alias and returns the id that replaces it, and
+  `module_name` derives the module path (`robotera.xhand1_lite`). The alias
+  table maps `damiao-v1.1` to `damiao/v1-1`, `damiao-v1.2` to `damiao/v1-2`
+  and `robotera/xhand1_lite` to `robotera/xhand1-lite`; aliases are accepted
+  until the next major release. The Rust crate and the Python module read
+  the same accept, refuse, alias and derivation fixtures
+  (`crates/d1fw-ee-model-id/tests/fixtures/`). Nothing checks a provider's
+  model against the grammar yet: a descriptor or manifest with an id outside
+  it is accepted as before.
+
 ## [0.3.1] - 2026-11-15
 
 ### Fixed
