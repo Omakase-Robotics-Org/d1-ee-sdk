@@ -459,6 +459,7 @@ A provider is a process of its own, started by the template unit
 | --- | --- | --- |
 | no provider ever started | `available: false`, "no end-effector provider has announced itself on omakase/ee/b (root …, prefix …)"; the daemon also logs a notice naming the unit (and, for a model it knows, the package) 15 s after it starts | `set`/`joints` 502 `unavailable`; `stop` 502 naming the control topic |
 | flange side, provider has not found its device | `available: false`, the provider's reason; `descriptor.node_id: null` | `set`/`joints` 502 `unavailable`; `stop` passes to the provider |
+| provider on its own link (never bound the flange relay), no live state yet | `available: false`, the provider's fault or "has published no live state of a device on a link of its own"; `descriptor.node_id: null` | `set`/`joints` 502 `unavailable`; `stop` passes to the provider |
 | provider crashed or hung | after the stale threshold: "no heartbeat for N ms" | as above; a `set` in flight answers 502 (went away) or 504 (no answer) |
 | provider restarted, same declaration | available again within one heartbeat | normal |
 | provider restarted, changed declaration | "differs from the one this daemon accepted …; restart d1-firmwared" | 502 until the daemon restarts |

@@ -6,6 +6,15 @@ versions follow `0.x` SemVer (README, "Versions").
 
 ## [Unreleased]
 
+### Changed
+
+- `spec/end_effector.shm/1.md` §5 states how the daemon judges a provider
+  whose device is on a link of its own (Ethernet, USB) rather than the flange
+  channel: it never binds the side's flange relay and announces `node_id`
+  `-1`, and its side is available once the accepted instance publishes a
+  state with `live` set. A side whose relay has bound a provider is held to
+  `node_id` as before. Text only: no type, field or layout changes.
+
 ## [0.3.1] - 2026-11-15
 
 ### Fixed
