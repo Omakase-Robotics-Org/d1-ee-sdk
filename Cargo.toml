@@ -48,6 +48,7 @@ d1fw-ee-provider = { path = "crates/d1fw-ee-provider" }
 d1fw-ee-hand = { path = "crates/d1fw-ee-hand" }
 d1fw-ee-harness = { path = "crates/d1fw-ee-harness" }
 d1fw-ee-manifest = { path = "crates/d1fw-ee-manifest" }
+d1fw-ee-model-id = { path = "crates/d1fw-ee-model-id" }
 
 [workspace.lints.rust]
 missing_docs = "warn"

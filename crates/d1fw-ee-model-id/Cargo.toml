@@ -1,0 +1,15 @@
+[package]
+name = "d1fw-ee-model-id"
+description = "The end-effector model id <maker>/<model>: its grammar, the alias table of spellings outside it, and the names derived from an id"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# No dependency at all: a driver, a provider, the daemon and a tool on a
+# developer's machine all take it without pulling anything else in.
+[dependencies]

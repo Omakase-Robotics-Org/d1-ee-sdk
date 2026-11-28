@@ -1,0 +1,18 @@
+# module_name cases: "<id> <module>" one per line, or "refuse <id>". The
+# module is the two segments joined by "." with every "-" replaced by "_"; an
+# alias is resolved to its canonical id first.
+robotera/xhand1-lite robotera.xhand1_lite
+robotera/xhand1 robotera.xhand1
+wuji/wujihand2 wuji.wujihand2
+leadshine/dh116s leadshine.dh116s
+ag/ag-100-100 ag.ag_100_100
+linkerbot/o30 linkerbot.o30
+acme/two-finger-g2 acme.two_finger_g2
+3m/x-1 3m.x_1
+robotera/xhand1_lite robotera.xhand1_lite
+damiao-v1.1 damiao.v1_1
+damiao-v1.2 damiao.v1_2
+refuse robotera
+refuse Robotera/xhand1-lite
+refuse robotera/xhand1/lite
+refuse damiao-v1.3

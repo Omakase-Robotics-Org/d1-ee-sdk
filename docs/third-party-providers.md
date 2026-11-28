@@ -117,6 +117,43 @@ contains a hyphen. The provider's Debian package, repository and install
 prefix are `d1-ee-<vendor>-<model>` with the same two names
 (`d1-ee-dh-ag100100` for `d1-firmware.end-effector.dh.ag100100`).
 
+A **model id** (`models[].model`, the descriptor's `model`) names one
+end-effector model, where a provider id names a release that may drive
+several. It is `<maker>/<model>`: the maker's short name, then the model
+number in lowercase with spaces written as `-`. Each segment is lowercase
+`[a-z0-9-]` starting with a letter or digit, with no `_`, and the whole id
+is at most 64 bytes (the descriptor's `model` field):
+
+```text
+^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$
+```
+
+For example `robotera/xhand1-lite`, `wuji/wujihand2`, `leadshine/dh116s`,
+`ag/ag-100-100`. Other names of a model are derived from its id, not chosen
+beside it: the module path of the model in a package that holds one module
+per maker and model, such as manipulation-kit's `end_effectors`, is the two
+segments joined by `.` with every `-` as `_` (`robotera.xhand1_lite`). The
+provider id is not derived (the manifest's `models[]` maps a release to its
+models), and neither is the robot type of a recording, which the recording
+and dataset tooling decide from the model id.
+
+Ids published before this grammar that fall outside it have aliases, each
+mapped to the id that replaces it and accepted until the next major release
+of the SDK:
+
+| Alias | Id |
+| --- | --- |
+| `damiao-v1.1` | `damiao/v1-1` |
+| `damiao-v1.2` | `damiao/v1-2` |
+| `robotera/xhand1_lite` | `robotera/xhand1-lite` |
+
+The crate `d1fw-ee-model-id` (`validate`, `parse`, which also resolves an
+alias, and `module_name`) and the one-file Python module
+`python/d1_ee_model_id.py` (the same three functions, standard library
+only) hold these rules; both read the accept, refuse, alias and derivation
+cases in `crates/d1fw-ee-model-id/tests/fixtures/`. `d1fw-ee-manifest check`
+does not yet check `models[].model` against the grammar.
+
 A **version range** (`sdk.d1_ee_sdk`, and the fit's `provider.version`) is a
 list of comparators joined by commas, all of which a version must satisfy.
 A comparator is an operator — `>=`, `>`, `<=`, `<`, `=`, or none, which means

@@ -21,6 +21,7 @@ and ships none of them.
 | `crates/d1-arm-loopbench` | `d1-arm-loopbench`, a client of the arm contracts that streams commands at a chosen rate and reports the written rate, the daemon-added latency, the end-to-end latency and the controller's missed frames |
 | `schema/omakase-ee-provider-1.schema.json` | the provider manifest `omakase-ee-provider/1`: one release of a provider as the robot's fit references it |
 | `crates/d1fw-ee-manifest` | the manifest's Rust type and rules, the check against a provider's descriptor, and the command `d1fw-ee-manifest check` |
+| `crates/d1fw-ee-model-id`, `python/d1_ee_model_id.py` | the end-effector model id `<maker>/<model>` (the descriptor's `model`): its grammar, the alias table of earlier ids outside it, and the module name derived from an id, in Rust and in one standard-library Python file, held to the same fixtures |
 | `template/` | a provider repository to copy: a crate over a fake transport, its conformance test, packaging, CI and release workflows, and its manifest |
 | `deploy/systemd/d1-firmwared-ee-provider@.service` | the template unit that runs a side's provider (installed by the d1-firmwared package) |
 | `docs/end-effector-shm-interface.md` | the provider author's guide: why the contracts are shaped as they are, writing, testing, packaging and running a provider |
