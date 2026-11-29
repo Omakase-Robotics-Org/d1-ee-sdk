@@ -9,7 +9,7 @@ instead of through the daemon's flange relay. The normative text is
 ## What this crate is
 
 - `wire` — the one `#[repr(C)]` message `Report` (`omakase_eelink_v1_Report`,
-  344 bytes) and its bit `LINK_SIMULATED`.
+  408 bytes) and its bit `LINK_SIMULATED`.
 - `model` — `LinkReport` (what a provider returns from
   `Provider::link_report`), `Sample` (the whole report), `Transport` (the
   manifest's link vocabulary without `flange`), the strict decode

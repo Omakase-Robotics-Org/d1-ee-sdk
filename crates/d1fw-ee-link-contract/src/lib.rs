@@ -53,10 +53,13 @@ pub const PROTOCOL_LEN: usize = 32;
 pub const PROVIDER_LEN: usize = 96;
 /// The byte capacity of `version`.
 pub const VERSION_LEN: usize = 32;
-/// The byte capacity of `driver`.
-pub const DRIVER_LEN: usize = 32;
-/// The byte capacity of `model`.
-pub const MODEL_LEN: usize = 32;
+/// The byte capacity of `driver`: the descriptor's and the manifest's limit
+/// for a driver name (`end_effector.shm/1` `NAME_LEN`), so every declarable
+/// driver can be reported.
+pub const DRIVER_LEN: usize = 64;
+/// The byte capacity of `model`, the descriptor's and the manifest's limit
+/// for a model id as for `driver`.
+pub const MODEL_LEN: usize = 64;
 /// The number of `u64` words of `reserved`.
 pub const RESERVED_WORDS: usize = 4;
 

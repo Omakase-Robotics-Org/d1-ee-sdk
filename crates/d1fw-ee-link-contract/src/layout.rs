@@ -28,7 +28,7 @@ pub const COMMITTED_PATH: &str = "spec/end_effector_link.shm/1.layout.json";
 /// its own `2.layout.json`. The daemon and the SDK pin this hash through
 /// this crate, so a change fails a test on each side instead of drifting.
 pub const LINK_LAYOUT_SHA256: &str =
-    "5ca6a4785911ceb75024324be0f5ecc2c58e6b14d16172aa1305f11fc65dd524";
+    "963bc320f914d5dd6e072844ab52bea511b0ca02cf4cfcfc26fa2d021390cce2";
 
 fn field_size<T, F>(_: fn(&T) -> &F) -> usize {
     core::mem::size_of::<F>()

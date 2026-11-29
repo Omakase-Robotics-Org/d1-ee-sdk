@@ -120,6 +120,8 @@ impl Provider for Hand {
     fn descriptor(&self) -> Descriptor {
         Descriptor {
             node_id: self.node_id,
+            driver: self.report.driver.clone(),
+            model: self.report.model.clone(),
             ..TestProvider::gripper_descriptor()
         }
     }
@@ -218,6 +220,37 @@ async fn a_provider_counting_newer_device_frames_conforms() {
         "{run:?}"
     );
     assert!(rig.monitor.rejected().is_empty());
+}
+
+/// A driver and a model of 64 bytes, the descriptor's and the manifest's
+/// limit, are carried whole and the side is proven present.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_64_byte_driver_and_model_are_carried_and_proven_present() {
+    let driver = format!("d{}", "r".repeat(63));
+    let model = format!("vendor/{}", "m".repeat(57));
+    assert_eq!((driver.len(), model.len()), (64, 64));
+    let mut hand = Hand::new(Counting::NewerFrames);
+    hand.report.driver.clone_from(&driver);
+    hand.report.model.clone_from(&model);
+    let rig = rig(hand).await;
+    let expected = LinkExpectation {
+        identity: LinkIdentity {
+            driver: driver.clone(),
+            model: model.clone(),
+            ..identity()
+        },
+        simulated: false,
+    };
+    let run = conformance::link(&rig.monitor, &expected, rig.device.as_ref())
+        .await
+        .expect("a 64-byte driver and model conform");
+    assert!(
+        run.proofs >= d1fw_ee_provider::link_contract::ACQUIRE_PROOFS as usize,
+        "{run:?}"
+    );
+    let received = rig.monitor.received();
+    let last = &received.last().expect("reports").sample.report;
+    assert_eq!((&last.driver, &last.model), (&driver, &model));
 }
 
 #[tokio::test(flavor = "multi_thread")]

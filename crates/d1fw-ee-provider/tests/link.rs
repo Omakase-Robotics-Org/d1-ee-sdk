@@ -67,6 +67,8 @@ struct Linked {
     device: Arc<Device>,
     reporting: AtomicBool,
     provider_id: Mutex<String>,
+    driver: Mutex<String>,
+    model: Mutex<String>,
 }
 
 impl Linked {
@@ -75,6 +77,8 @@ impl Linked {
             device,
             reporting: AtomicBool::new(true),
             provider_id: Mutex::new("vendor.test-hand".to_owned()),
+            driver: Mutex::new("test-gripper".to_owned()),
+            model: Mutex::new("test/one-joint".to_owned()),
         }
     }
 }
@@ -111,6 +115,8 @@ impl Provider for Linked {
             self.device.last_ns.load(Ordering::SeqCst),
         );
         report.provider = self.provider_id.lock().unwrap().clone();
+        report.driver = self.driver.lock().unwrap().clone();
+        report.model = self.model.lock().unwrap().clone();
         Some(report)
     }
 }
@@ -444,6 +450,48 @@ async fn no_report_and_an_invalid_report_publish_nothing() {
         "{} reports once the report encodes",
         got.len()
     );
+}
+
+/// A driver or a model of 65 bytes, one past the descriptor's limit, is
+/// refused at the provider side (nothing published); 64 bytes each are
+/// published whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_65_byte_driver_or_model_is_refused_at_the_provider() {
+    let root = ShmRoot::scratch();
+    let device = Arc::new(Device::default());
+    let streaming = stream(&device, Duration::from_millis(5));
+    let provider = Arc::new(Linked::new(Arc::clone(&device)));
+    let at_limit = "x".repeat(contract::NAME_LEN);
+    let over = "x".repeat(contract::NAME_LEN + 1);
+    *provider.driver.lock().unwrap() = over.clone();
+    let _handle = serve(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        options(&root, Duration::from_millis(20)),
+    )
+    .await
+    .unwrap();
+    let raw = RawLink::open(&root);
+    raw.target().await;
+    assert!(
+        raw.collect(Duration::from_millis(200)).await.is_empty(),
+        "a report with a 65-byte driver was published"
+    );
+
+    *provider.driver.lock().unwrap() = at_limit.clone();
+    *provider.model.lock().unwrap() = over;
+    assert!(
+        raw.collect(Duration::from_millis(200)).await.is_empty(),
+        "a report with a 65-byte model was published"
+    );
+
+    *provider.model.lock().unwrap() = at_limit.clone();
+    let got = raw.collect(Duration::from_millis(200)).await;
+    streaming.abort();
+    assert!(got.len() >= 5, "{} reports at 64 bytes", got.len());
+    for got in &got {
+        assert_eq!(got.sample.report.driver, at_limit);
+        assert_eq!(got.sample.report.model, at_limit);
+    }
 }
 
 /// What the runtime stamps: the instance and generation of the descriptor,
