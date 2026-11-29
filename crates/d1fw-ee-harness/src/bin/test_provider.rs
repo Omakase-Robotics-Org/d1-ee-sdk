@@ -2,15 +2,12 @@
 //! gripper) served as a process on one side, until SIGTERM or SIGINT, or
 //! until the runtime gives up on a stop that keeps failing (status 3).
 //!
-//! It prints every `set`, `joints` and `stop` call it receives to standard
-//! output (`set-call <openness>`, `joints-call <targets>`,
-//! `stop-call <n> ok|err`), for the tests that run it as a child.
+//! It prints every `set`, `joints` and `stop` call it receives and every
+//! change of the daemon's presence to standard output (`set-call <openness>`,
+//! `joints-call <targets>`, `stop-call <n> ok|err`,
+//! `daemon-presence true|false`), for the tests that run it as a child.
 
-use std::{
-    process::ExitCode,
-    sync::{Arc, atomic::Ordering},
-    time::Duration,
-};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use clap::{Parser, ValueEnum};
 use d1fw_ee_provider::{
@@ -100,11 +97,8 @@ async fn main() -> ExitCode {
     options.node_name = format!("test-provider-{}", args.side);
     options.state_period = Duration::from_millis(args.state_period_ms.clamp(1, 1000));
     let provider = TestProvider::default();
-    let record = provider.record();
-    record.print_calls.store(true, Ordering::Relaxed);
-    record
-        .fail_stops
-        .store(args.stop_result == StopResult::Err, Ordering::Relaxed);
+    provider.set_print_calls(true);
+    provider.set_stops_fail(args.stop_result == StopResult::Err);
     let provider = Arc::new(provider);
     let served = match args.fatal_policy {
         FatalArg::Exit => d1fw_ee_provider::serve(provider, options).await,

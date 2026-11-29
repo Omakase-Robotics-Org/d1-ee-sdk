@@ -34,3 +34,10 @@ jsonschema.workspace = true
 [[test]]
 name = "fatal_exit"
 harness = false
+
+# The hand conformance run against the SDK's own hand main; the test binary
+# is that provider process too.
+[[test]]
+name = "conformance"
+harness = false
+required-features = ["test-support"]

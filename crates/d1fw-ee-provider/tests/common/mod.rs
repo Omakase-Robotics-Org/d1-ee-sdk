@@ -59,6 +59,9 @@ pub struct Scripted {
     /// Hold the next `joints` / `set` call until [`Scripted::release`].
     hold_next: AtomicBool,
     release: Notify,
+    /// Hold the next `stop()` call until [`Scripted::release_stop`].
+    hold_next_stop: AtomicBool,
+    release_stop: Notify,
     /// How long every `joints` / `set` / `stop` call takes, milliseconds.
     pub motion_ms: AtomicU64,
     pub stop_ms: AtomicU64,
@@ -73,6 +76,8 @@ impl Default for Scripted {
             stops: AtomicU32::new(0),
             hold_next: AtomicBool::new(false),
             release: Notify::new(),
+            hold_next_stop: AtomicBool::new(false),
+            release_stop: Notify::new(),
             motion_ms: AtomicU64::new(0),
             stop_ms: AtomicU64::new(0),
             fail_stops: AtomicU32::new(0),
@@ -117,6 +122,30 @@ impl Scripted {
 
     pub fn release(&self) {
         self.release.notify_one();
+    }
+
+    pub fn hold_next_stop(&self) {
+        self.hold_next_stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn release_stop(&self) {
+        self.release_stop.notify_one();
+    }
+
+    /// How many `stop()` calls in `calls` returned `Ok`.
+    pub fn stops_ended_ok(calls: &[Call]) -> usize {
+        calls
+            .iter()
+            .filter(|call| matches!(call, Call::StopEnd(_, true)))
+            .count()
+    }
+
+    /// How many `stop()` calls in `calls` began.
+    pub fn stops_begun(calls: &[Call]) -> usize {
+        calls
+            .iter()
+            .filter(|call| matches!(call, Call::StopBegin(_)))
+            .count()
     }
 
     async fn motion(&self) {
@@ -180,6 +209,9 @@ impl Provider for Scripted {
     async fn stop(&self) -> Result<(), ProviderError> {
         let n = self.stops.fetch_add(1, Ordering::SeqCst) + 1;
         self.push(Call::StopBegin(n));
+        if self.hold_next_stop.swap(false, Ordering::SeqCst) {
+            self.release_stop.notified().await;
+        }
         let ms = self.stop_ms.load(Ordering::SeqCst);
         if ms > 0 {
             tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -356,11 +388,17 @@ impl RawDaemon {
 
     /// A `set` to `openness`, answered.
     pub async fn set(&self, openness: f64) -> CommandOutcome {
+        self.set_by(openness, clock::monotonic_ns() + 250_000_000)
+            .await
+    }
+
+    /// A `set` to `openness` that must start by `start_by_mono_ns`, answered.
+    pub async fn set_by(&self, openness: f64, start_by_mono_ns: u64) -> CommandOutcome {
         let (instance, generation) = self.target.get();
         self.request(&CommandEnvelope {
             target_instance_id: instance,
             descriptor_generation: generation,
-            start_by_mono_ns: clock::monotonic_ns() + 250_000_000,
+            start_by_mono_ns,
             command: Command::Set(SetCommand {
                 openness,
                 ..SetCommand::default()

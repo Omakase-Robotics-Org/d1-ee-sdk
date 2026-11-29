@@ -2,9 +2,13 @@
 //! declares, the link its device crate implements, and [`HandProvider`],
 //! which serves any such link.
 
-use std::sync::{
-    Arc, Mutex, PoisonError,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    fs::{File, OpenOptions},
+    io::Write as _,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -194,6 +198,34 @@ pub trait HandLink: Send + 'static {
     fn sample(&mut self) -> Result<HandSample, ReadError>;
 }
 
+/// The environment variable that turns on a hand provider's call trace, for
+/// tests: when it names a file, a [`HandProvider`] appends one line to it at
+/// the entry of every `set`, `joints` and `stop` call (`set-call`,
+/// `joints-call`, `stop-call`) and at every change of the daemon's presence
+/// (`daemon-presence true|false`). A repeated stop, which sends no frame, is
+/// counted there. Unset, nothing is written.
+pub(crate) const CALL_TRACE: &str = "D1FW_EE_HAND_CALL_TRACE";
+
+/// The call trace [`CALL_TRACE`] turns on.
+struct CallTrace(Option<Mutex<File>>);
+
+impl CallTrace {
+    fn from_env() -> Self {
+        Self(
+            std::env::var_os(CALL_TRACE)
+                .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok())
+                .map(Mutex::new),
+        )
+    }
+
+    fn note(&self, call: &str) {
+        if let Some(file) = &self.0 {
+            let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = writeln!(file, "{call}");
+        }
+    }
+}
+
 /// A hand on one side, served over `end_effector.shm/1`.
 ///
 /// Openness drives the model's posture mapping; the joints are the axes in
@@ -224,6 +256,8 @@ pub struct HandProvider<L> {
     poll: bool,
     /// The grip force in effect, as every state reports it.
     grip_force: Arc<Mutex<GripForce>>,
+    /// The call trace, when [`CALL_TRACE`] names a file.
+    trace: CallTrace,
 }
 
 impl<L: HandLink> HandProvider<L> {
@@ -248,6 +282,7 @@ impl<L: HandLink> HandProvider<L> {
             last: StaleCache::default(),
             poll: true,
             grip_force: Arc::new(Mutex::new(grip_force)),
+            trace: CallTrace::from_env(),
         }
     }
 
@@ -328,6 +363,7 @@ impl<L: HandLink> Provider for HandProvider<L> {
     }
 
     async fn set(&self, command: SetCommand) -> Result<(), ProviderError> {
+        self.trace.note("set-call");
         let requested = force_percent(&command)?;
         let closed = (1.0 - command.openness).clamp(0.0, 1.0);
         let report = Arc::clone(&self.grip_force);
@@ -351,6 +387,7 @@ impl<L: HandLink> Provider for HandProvider<L> {
     }
 
     async fn joints(&self, targets: Vec<f64>, _timestamp_us: u64) -> Result<(), ProviderError> {
+        self.trace.note("joints-call");
         validate_fractions(&targets, self.facts.axes.len())?;
         self.command(move |link| link.set_fractions(&targets)).await
     }
@@ -383,6 +420,7 @@ impl<L: HandLink> Provider for HandProvider<L> {
     /// disabled, so opening on a kill would drop whatever is held, from
     /// whatever height the arm is at.
     async fn stop(&self) -> Result<(), ProviderError> {
+        self.trace.note("stop-call");
         // Marked first: a disable that fails half-way must not leave the
         // provider believing the joints are still under its authority.
         self.enabled.store(false, Ordering::Release);
@@ -397,6 +435,14 @@ impl<L: HandLink> Provider for HandProvider<L> {
                 Ok(())
             })
             .await
+    }
+
+    fn daemon_presence(&self, present: bool) {
+        self.trace.note(if present {
+            "daemon-presence true"
+        } else {
+            "daemon-presence false"
+        });
     }
 }
 

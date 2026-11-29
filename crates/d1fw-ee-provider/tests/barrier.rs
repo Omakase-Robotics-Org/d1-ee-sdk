@@ -203,11 +203,15 @@ async fn a5_set_in_flight_is_followed_by_a_stop_before_the_next_motion() {
 
 /// A6: two stops while a motion call is in flight are covered by one
 /// barrier stop, a third during that barrier stop by one more; no motion
-/// between, and no stop after the first post-stop target.
+/// between, and no stop after the first post-stop target. Each step waits
+/// for the call it depends on; the barrier stop is held while the third
+/// stop is raised.
 #[tokio::test(flavor = "multi_thread")]
 async fn a6_stops_raised_together_take_exactly_the_needed_barrier_stops() {
     let (provider, daemon, _handle) = served().await;
     let before = provider.stop_count();
+    let begun = Scripted::stops_begun(&provider.calls());
+    let ended = Scripted::stops_ended_ok(&provider.calls());
     provider.hold_next_motion();
     daemon.joints(0.1);
     provider
@@ -216,22 +220,42 @@ async fn a6_stops_raised_together_take_exactly_the_needed_barrier_stops() {
         })
         .await;
     let mark = Instant::now();
-    daemon.raise_stop_generation();
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    daemon.raise_stop_generation();
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    // Both early stops have run; every stop from here takes 200 ms.
-    provider.stop_ms.store(200, Ordering::SeqCst);
+    for raised in 1..=2 {
+        daemon.raise_stop_generation();
+        provider
+            .until("an early stop", WAIT, |calls| {
+                Scripted::stops_ended_ok(calls) == ended + raised
+            })
+            .await;
+    }
+    // Released: the call returns and the barrier stop begins, and is held.
+    provider.hold_next_stop();
     provider.release();
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    provider
+        .until("the first barrier stop", WAIT, |calls| {
+            calls.contains(&Call::JointsEnd(0.1)) && Scripted::stops_begun(calls) == begun + 3
+        })
+        .await;
     daemon.raise_stop_generation();
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    provider
+        .until("the third early stop", WAIT, |calls| {
+            Scripted::stops_ended_ok(calls) == ended + 3
+        })
+        .await;
+    provider.release_stop();
+    provider
+        .until("the second barrier stop", WAIT, |calls| {
+            Scripted::stops_ended_ok(calls) == ended + 5
+        })
+        .await;
     daemon.joints(0.8);
     provider
         .until("0.8 delivered", WAIT, |calls| {
             calls.contains(&Call::JointsEnd(0.8))
         })
         .await;
+    // A window in which an extra stop would show; a correct runtime makes
+    // none, so its length cannot fail the test.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let calls = provider.calls_since(mark);
     // Three early stops (one per raised generation) and two barrier stops.
@@ -442,4 +466,96 @@ async fn a9_a_failing_barrier_stop_lets_no_motion_through_until_one_succeeds() {
             "motion between the failed and the successful stop (set {set}): {calls:?}"
         );
     }
+}
+
+/// Wait until the monotonic clock is past `mono_ns`.
+async fn until_past(mono_ns: u64) {
+    while clock::monotonic_ns() <= mono_ns {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// A10: a `set` accepted before its start deadline, which passes while it
+/// waits for the barrier, is answered `stale_target` and never reaches the
+/// provider; a fresh `set` runs after the barrier's successful `stop()`.
+/// Run twice: waiting for the start stop of a fresh runtime (held), and for
+/// the barrier stop after a stop event (a motion call in flight holds it).
+#[tokio::test(flavor = "multi_thread")]
+async fn a10_a_set_whose_deadline_passes_at_the_barrier_is_stale() {
+    let deadline_ms = 200;
+    let expired = "the request passed its start deadline while the stop barrier settled";
+
+    // The start stop of a fresh runtime, held until the deadline passed.
+    let root = ShmRoot::scratch();
+    let provider = Arc::new(Scripted::default());
+    provider.hold_next_stop();
+    let handle = serve(
+        Arc::clone(&provider) as Arc<dyn d1fw_ee_provider::Provider>,
+        ServeOptions::new(root.clone(), names()),
+    )
+    .await
+    .expect("serve");
+    let daemon = RawDaemon::open(&root).await;
+    assert_eq!(provider.calls(), vec![Call::StopBegin(1)]);
+    let start_by = clock::monotonic_ns() + deadline_ms * 1_000_000;
+    let (outcome, ()) = tokio::join!(daemon.set_by(0.4, start_by), async {
+        until_past(start_by).await;
+        provider.release_stop();
+    });
+    let error = outcome.expect_err("the set is stale");
+    assert_eq!(error.kind, ErrorKind::StaleTarget, "{error:?}");
+    assert_eq!(error.message, expired);
+    assert_eq!(daemon.set(0.6).await, Ok(()));
+    assert_eq!(
+        provider.calls(),
+        vec![
+            Call::StopBegin(1),
+            Call::StopEnd(1, true),
+            Call::SetBegin(0.6),
+            Call::SetEnd(0.6),
+        ],
+        "only the fresh set reached the provider, after the start stop"
+    );
+    drop(daemon);
+    drop(handle);
+
+    // A stop event while a `joints` call is in flight: the barrier stop
+    // waits for that call, which returns only after the deadline passed.
+    let (provider, daemon, _handle) = served().await;
+    provider.hold_next_motion();
+    daemon.joints(0.1);
+    provider
+        .until("0.1 in flight", WAIT, |calls| {
+            calls.contains(&Call::JointsBegin(0.1))
+        })
+        .await;
+    let begun = Scripted::stops_begun(&provider.calls());
+    daemon.raise_stop_generation();
+    // The early stop shows the raised generation was taken, so the set is
+    // accepted in the new epoch and waits for the barrier.
+    provider
+        .until("the early stop", WAIT, |calls| {
+            Scripted::stops_begun(calls) > begun
+        })
+        .await;
+    let start_by = clock::monotonic_ns() + deadline_ms * 1_000_000;
+    let (outcome, ()) = tokio::join!(daemon.set_by(0.4, start_by), async {
+        until_past(start_by).await;
+        provider.release();
+    });
+    let error = outcome.expect_err("the set is stale");
+    assert_eq!(error.kind, ErrorKind::StaleTarget, "{error:?}");
+    assert_eq!(error.message, expired);
+    assert_eq!(daemon.set(0.6).await, Ok(()));
+    let calls = provider.calls();
+    assert!(
+        !calls.contains(&Call::SetBegin(0.4)),
+        "the expired set reached the provider: {calls:?}"
+    );
+    let returned = position_from(&calls, 0, |call| *call == Call::JointsEnd(0.1)).unwrap();
+    let fresh = position_from(&calls, 0, |call| *call == Call::SetBegin(0.6)).unwrap();
+    assert!(
+        successful_stop_between(&calls, returned, fresh),
+        "no stop between the held call and the fresh set: {calls:?}"
+    );
 }

@@ -56,15 +56,13 @@ pub struct TestRecord {
     pub fail_next_set: Mutex<Option<ProviderError>>,
     /// How long a `set` with `wait` takes, milliseconds.
     pub stroke_ms: AtomicU64,
-    /// Every `stop` answers with a device error while set (it is still
-    /// counted in [`TestRecord::stops`]).
-    pub fail_stops: AtomicBool,
-    /// While set, every `set`, `joints` and `stop` call is printed to
-    /// standard output as one line: `set-call <openness>`,
-    /// `joints-call <targets>`, `stop-call <n> ok|err` (`n` counting from 1).
-    pub print_calls: AtomicBool,
     /// The jaw position, radians.
     position: Mutex<f64>,
+    /// Set by [`TestProvider::set_stops_fail`]. Private, as every field
+    /// added after 0.3.1: the public field set stays the 0.3.1 one.
+    stops_fail: AtomicBool,
+    /// Set by [`TestProvider::set_print_calls`].
+    print_calls: AtomicBool,
 }
 
 impl TestRecord {
@@ -149,6 +147,21 @@ impl TestProvider {
         Arc::clone(&self.record)
     }
 
+    /// While `fail` is true, every `stop` answers with a device error (it
+    /// is still counted in [`TestRecord::stops`]).
+    pub fn set_stops_fail(&self, fail: bool) {
+        self.record.stops_fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// While `print` is true, every `set`, `joints` and `stop` call and
+    /// every presence change is printed to standard output at its entry as
+    /// one line: `set-call <openness>`, `joints-call <targets>`,
+    /// `stop-call <n> ok|err` (`n` counting from 1),
+    /// `daemon-presence true|false`.
+    pub fn set_print_calls(&self, print: bool) {
+        self.record.print_calls.store(print, Ordering::Relaxed);
+    }
+
     fn print(&self, line: impl FnOnce() -> String) {
         if self.record.print_calls.load(Ordering::Relaxed) {
             println!("{}", line());
@@ -221,7 +234,7 @@ impl Provider for TestProvider {
 
     async fn stop(&self) -> Result<(), ProviderError> {
         let n = self.record.stops.fetch_add(1, Ordering::Relaxed) + 1;
-        let fail = self.record.fail_stops.load(Ordering::Relaxed);
+        let fail = self.record.stops_fail.load(Ordering::Relaxed);
         self.print(|| format!("stop-call {n} {}", if fail { "err" } else { "ok" }));
         if fail {
             return Err(ProviderError::new(
@@ -274,6 +287,7 @@ impl Provider for TestProvider {
     }
 
     fn daemon_presence(&self, present: bool) {
+        self.print(|| format!("daemon-presence {present}"));
         self.record.presence.lock().expect("lock").push(present);
     }
 }

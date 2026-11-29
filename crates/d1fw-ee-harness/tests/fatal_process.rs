@@ -99,6 +99,19 @@ impl ProviderChild {
         (status, stdout, stderr)
     }
 
+    /// Wait until the child printed `line`.
+    async fn until_line(&self, line: &str) {
+        let deadline = Instant::now() + WAIT;
+        while !self.stdout.lock().unwrap().iter().any(|seen| seen == line) {
+            assert!(
+                Instant::now() < deadline,
+                "no {line:?} from the child: {:?}",
+                self.stdout.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     fn terminate(self) -> (ExitStatus, Vec<String>, Vec<String>) {
         let pid = self.child.id().to_string();
         assert!(
@@ -175,8 +188,8 @@ async fn a9b_a_stop_that_always_fails_ends_the_process_with_status_three() {
 
 /// A9b-dup: three extra stop generations and three extra stop requests
 /// during the backoff change neither the attempt count nor the status; a
-/// restarted instance makes no motion call before its first successful
-/// `stop()`.
+/// restarted instance receives exactly one `stop()` call, its start stop,
+/// before its first motion call.
 #[tokio::test(flavor = "multi_thread")]
 async fn a9b_dup_extra_stops_during_the_backoff_add_no_attempt() {
     let root = ShmRoot::scratch();
@@ -212,6 +225,9 @@ async fn a9b_dup_extra_stops_during_the_backoff_add_no_attempt() {
     let restarted = ProviderChild::start(&root, &["--stop-result", "ok"]);
     host.until("the restarted provider", WAIT, |host| host.available())
         .await;
+    // It has taken the daemon's `control`, with the generations raised
+    // while it was away, before it is commanded.
+    restarted.until_line("daemon-presence true").await;
     host.set(&SetRequest::openness(0.5))
         .await
         .expect("the restarted provider drives");
@@ -223,36 +239,73 @@ async fn a9b_dup_extra_stops_during_the_backoff_add_no_attempt() {
         .await
         .unwrap();
     assert!(status.success(), "{status}");
-    let first_stop = stdout
+    // Its only stop before its first motion is the runtime's start stop:
+    // the generations raised while it was away are its baseline. A stale
+    // runtime that acted on them would add a stop call here.
+    let calls: Vec<&String> = stdout
         .iter()
-        .position(|line| line == "stop-call 1 ok")
-        .expect("a successful first stop");
-    let first_motion = stdout
+        .filter(|line| line.contains("-call "))
+        .collect();
+    let first_motion = calls
         .iter()
         .position(|line| line.starts_with("set-call") || line.starts_with("joints-call"))
         .expect("motion after the restart");
-    assert!(first_stop < first_motion, "{stdout:?}");
+    assert_eq!(
+        calls[..first_motion],
+        ["stop-call 1 ok"],
+        "the calls before the restarted provider's first motion: {stdout:?}"
+    );
+}
+
+/// What is left under `root` once every participant is gone: its files
+/// below the root directory and its `/dev/shm` segments. iceoryx2's global
+/// node-id counter (`*.global_mgmt`) is kept by design and not counted.
+fn leftovers(root: &ShmRoot) -> Vec<String> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path.display().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(std::path::Path::new(root.root_path()), &mut out);
+    for entry in std::fs::read_dir("/dev/shm")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(root.prefix()) && !name.ends_with(".global_mgmt") {
+            out.push(format!("/dev/shm/{name}"));
+        }
+    }
+    out
 }
 
 /// The same fatal under `--fatal-policy report`: the app's own select
-/// takes it, runs its cleanup, and returns status 3.
+/// takes it, runs its cleanup, and returns status 3. The cleanup is seen in
+/// its effect: no shared-memory resource of the child outlives it (with no
+/// host on the root, every one there is the child's), where under `serve()`
+/// the process exits without its destructors and leaves them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a9b_report_policy_runs_the_cleanup_and_exits_three() {
     let root = ShmRoot::scratch();
-    let _host = Host::start(HostSettings::new("a", root.clone()));
     let child = ProviderChild::start(&root, &["--stop-result", "err", "--fatal-policy", "report"]);
     let (status, stdout, stderr) = tokio::task::spawn_blocking(move || child.wait())
         .await
         .unwrap();
     assert_eq!(status.code(), Some(3), "{stderr:?}");
     assert_eq!(attempt_lines(&stderr).len(), 6, "{stderr:?}");
-    assert!(
-        stderr
-            .iter()
-            .any(|line| line.contains("provider stopped after a fatal")),
-        "the cleanup line: {stderr:?}"
-    );
     assert!(motion_calls(&stdout).is_empty());
+    let left = leftovers(&root);
+    assert!(
+        left.is_empty(),
+        "resources the child left behind: {left:#?}; stderr: {stderr:?}"
+    );
 }
 
 /// A9c: with stops that succeed, SIGTERM ends the process with status 0, as

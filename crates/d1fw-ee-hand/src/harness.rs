@@ -10,7 +10,7 @@
 //! `clear_fault`.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -237,12 +237,65 @@ pub struct Expected {
     pub tool_mass_kg: f64,
 }
 
-fn start(binary: &Path, root: &ShmRoot) -> ProviderProcess {
+fn start(binary: &Path, root: &ShmRoot, trace: &CallTraceFile) -> ProviderProcess {
     let mut command = std::process::Command::new(binary);
     command
         .args(["--side", "a", "--state-period-ms", "50"])
-        .env("RUST_LOG", "warn");
+        .env("RUST_LOG", "warn")
+        .env(crate::provider::CALL_TRACE, &trace.0);
     ProviderProcess::start(command, root)
+}
+
+/// The file one provider process traces its calls to (see
+/// `HandProvider`'s call trace), removed when dropped.
+struct CallTraceFile(PathBuf);
+
+impl CallTraceFile {
+    fn new(root: &ShmRoot, name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("d1fw-ee-hand-calls-{}{name}", root.prefix()));
+        let _ = std::fs::remove_file(&path);
+        Self(path)
+    }
+
+    /// The lines traced so far, in order.
+    fn lines(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.0)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The `set`, `joints` and `stop` calls traced so far, in order.
+    fn calls(&self) -> Vec<String> {
+        let mut lines = self.lines();
+        lines.retain(|line| line.ends_with("-call"));
+        lines
+    }
+
+    /// Wait until the provider has seen the daemon: its first `control`
+    /// has been taken, with the stop generation in it.
+    async fn until_daemon_seen(&self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        while !self
+            .lines()
+            .iter()
+            .any(|line| line == "daemon-presence true")
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the provider never reported the daemon present: {:?}",
+                self.lines()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+impl Drop for CallTraceFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The provider process `binary` against the host's side A with its flange
@@ -252,9 +305,11 @@ fn start(binary: &Path, root: &ShmRoot) -> ProviderProcess {
 /// soft-kill latch its motion is refused and its stop passes; killed with
 /// SIGKILL, the side turns unavailable within the stale threshold and a stop
 /// is refused there; restarted, it is taken back, takes the stop raised
-/// while it was away as its baseline (its only stop frame is the one stop
-/// the runtime makes before its first motion), and SIGTERM ends it with
-/// status 0.
+/// while it was away as its baseline (its only `stop` call, and its only
+/// stop frame, is the one stop the runtime makes before its first motion),
+/// and SIGTERM ends it with status 0. The calls are counted from the
+/// provider's call trace, which the run turns on in the process's
+/// environment.
 ///
 /// # Panics
 ///
@@ -268,7 +323,8 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
     let root = ShmRoot::scratch();
     let recorder = Recorder::new(device);
     let host = host(&root, Arc::new(recorder.clone()));
-    let mut process = start(binary, &root);
+    let first_trace = CallTraceFile::new(&root, "first");
+    let mut process = start(binary, &root, &first_trace);
     host.until_available(wait).await;
 
     let descriptor = host.descriptor().expect("an accepted declaration");
@@ -288,7 +344,7 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
 
     recorder.take();
     host.set(&set(0.0, None)).await.expect("a fist");
-    assert!(recorder.take_kinds().contains(&FrameKind::Motion));
+    until_frame(&recorder, FrameKind::Motion, wait).await;
     let state = live_state(&host, wait).await;
     assert_eq!(
         state.detail.as_ref().map(|detail| detail.schema.as_str()),
@@ -299,8 +355,9 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
     // disable on the wire.
     recorder.take();
     host.stop().await.expect("the provider stops");
+    let mut stops = until_frame(&recorder, FrameKind::Stop, wait).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let stops = recorder.take_kinds();
+    stops.extend(recorder.take_kinds());
     assert_eq!(
         stops
             .iter()
@@ -339,32 +396,82 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
 
     // Restarted: taken back, and the stop raised while it was away is its
     // baseline, not a stop to act on. The runtime starts with a stop
-    // pending, so the one stop frame it may send is its start stop; a hand's
-    // stop is idempotent, so acting on the old stop as well would add none,
-    // and two would mean a second disable.
-    recorder.take();
-    let process = start(binary, &root);
-    host.until_available(wait).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let after_restart = recorder.take_kinds();
+    // pending, so the restarted provider receives exactly one `stop` call,
+    // its start stop, which sends one disable. Acting on the old stop as
+    // well would add a `stop` call that the hand's idempotent stop keeps off
+    // the wire, so the calls are counted at the provider, not on the wire.
     assert!(
+        first_trace.calls().iter().any(|call| call == "stop-call"),
+        "the provider traced no call: is it a HandProvider of this SDK? {:?}",
+        first_trace.calls()
+    );
+    recorder.take();
+    let restart_trace = CallTraceFile::new(&root, "restart");
+    let process = start(binary, &root, &restart_trace);
+    host.until_available(wait).await;
+    restart_trace.until_daemon_seen(wait).await;
+    let mut after_restart = until_frame(&recorder, FrameKind::Stop, wait).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    after_restart.extend(recorder.take_kinds());
+    assert_eq!(
         after_restart
             .iter()
             .filter(|kind| **kind == FrameKind::Stop)
-            .count()
-            <= 1
-            && !after_restart.contains(&FrameKind::Motion),
-        "the restarted provider sent more than its start stop: {after_restart:?}"
+            .count(),
+        1,
+        "the restarted provider's stop frames: its start stop alone: {after_restart:?}"
+    );
+    assert!(
+        !after_restart.contains(&FrameKind::Motion),
+        "the restarted provider moved before any command: {after_restart:?}"
+    );
+    assert_eq!(
+        restart_trace.calls(),
+        ["stop-call"],
+        "the restarted provider's calls before any command: its start stop alone"
     );
     host.set(&set(1.0, None))
         .await
         .expect("the restarted provider drives the hand");
+    let calls = restart_trace.calls();
+    let first_motion = calls
+        .iter()
+        .position(|call| call != "stop-call")
+        .unwrap_or_else(|| panic!("the set reached the provider: {calls:?}"));
+    assert_eq!(
+        calls[..first_motion],
+        ["stop-call".to_owned()],
+        "the restarted provider's calls before its first motion: {calls:?}"
+    );
 
     let status = process.terminate();
     assert!(
         status.success(),
         "SIGTERM ends the provider cleanly: {status}"
     );
+}
+
+/// The kinds of the frames `recorder` records until one is `kind`: the
+/// relay delivers a frame to the channel after the command that sent it may
+/// have been answered.
+async fn until_frame<B: CanFdBus>(
+    recorder: &Recorder<B>,
+    kind: FrameKind,
+    wait: Duration,
+) -> Vec<FrameKind> {
+    let deadline = Instant::now() + wait;
+    let mut kinds = Vec::new();
+    loop {
+        kinds.extend(recorder.take_kinds());
+        if kinds.contains(&kind) {
+            return kinds;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {kind:?} frame reached the channel: {kinds:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// The side's state, once one is live.

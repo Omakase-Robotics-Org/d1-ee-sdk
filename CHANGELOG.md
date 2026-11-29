@@ -30,15 +30,23 @@ versions follow `0.x` SemVer (README, "Versions").
   `FatalPolicy::Report`, drops the hand on the fatal and exits with
   status 3.
 - `d1-ee-test-provider --stop-result ok|err --fatal-policy exit|report`,
-  and `TestRecord::fail_stops` / `TestRecord::print_calls`.
+  and `TestProvider::set_stops_fail` / `TestProvider::set_print_calls`
+  (`TestRecord` keeps the public fields of 0.3.1).
+- The hand provider's call trace: with `D1FW_EE_HAND_CALL_TRACE` set to a
+  file, a `HandProvider` appends one line per `set`, `joints` and `stop`
+  call at its entry, and one per change of the daemon's presence. Unset,
+  nothing is written. The hand conformance run sets it.
 
 ### Changed
 
 - A provider now receives more `stop()` calls: the runtime's start stop,
   and one barrier stop after each stop event, besides the early and the
   command stop it received before (`stop()` is required to be idempotent).
-  The hand conformance run accepts the one stop frame a restarted hand
-  sends for its start stop.
+  The hand conformance run expects of a restarted hand exactly one `stop`
+  call (counted by the call trace, as a hand's idempotent stop sends no
+  frame for a repeated call), exactly one stop frame, and no motion before
+  that stop; before, it expected no stop frame. It now waits for the frames
+  it checks for to be relayed instead of reading them at once.
 
 ## [0.3.1] - 2026-11-15
 

@@ -1,7 +1,8 @@
 //! A9b-r: the SDK's hand main (`d1fw_ee_hand::app::main`) as a child
 //! process, with a hand whose disable always fails. The runtime gives up
 //! after six barrier attempts under `FatalPolicy::Report`; the main takes the
-//! fatal, runs its cleanup (logged) and exits with status 3.
+//! fatal, runs its cleanup (no shared-memory resource of it is left) and
+//! exits with status 3.
 //!
 //! This file has its own `main` (`harness = false`): run with
 //! `D1FW_EE_HAND_FATAL_CHILD=1` it is the hand provider process, otherwise
@@ -113,6 +114,35 @@ fn plain(line: &str) -> String {
     out
 }
 
+/// What is left under `root`: its files below the root directory and its
+/// `/dev/shm` segments. iceoryx2's global node-id counter
+/// (`*.global_mgmt`) is kept by design and not counted.
+fn leftovers(root: &ShmRoot) -> Vec<String> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path.display().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(std::path::Path::new(root.root_path()), &mut out);
+    for entry in std::fs::read_dir("/dev/shm")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(root.prefix()) && !name.ends_with(".global_mgmt") {
+            out.push(format!("/dev/shm/{name}"));
+        }
+    }
+    out
+}
+
 fn test() {
     let root = ShmRoot::scratch();
     let started = Instant::now();
@@ -151,15 +181,20 @@ fn test() {
         .filter(|line| line.contains("stop barrier attempt"))
         .count();
     assert_eq!(attempts, 6, "attempt lines: {stderr:#?}");
-    let fatal = stderr
-        .iter()
-        .position(|line| line.contains("the provider stops") && line.contains("attempts: 6"))
-        .unwrap_or_else(|| panic!("the fatal taken by the main: {stderr:#?}"));
-    let cleanup = stderr
-        .iter()
-        .position(|line| line.contains("hand provider stopped after a fatal"))
-        .unwrap_or_else(|| panic!("the cleanup line: {stderr:#?}"));
-    assert!(fatal < cleanup);
+    assert!(
+        stderr
+            .iter()
+            .any(|line| line.contains("the provider stops") && line.contains("attempts: 6")),
+        "the fatal taken by the main: {stderr:#?}"
+    );
+    // The cleanup, seen in its effect: no shared-memory resource of the
+    // child outlives it (nothing else uses this root), where a process that
+    // exits without its destructors leaves them.
+    let left = leftovers(&root);
+    assert!(
+        left.is_empty(),
+        "resources the hand main left behind: {left:#?}"
+    );
     assert!(
         !stdout.contains("motion"),
         "a motion reached the hand: {stdout}"
