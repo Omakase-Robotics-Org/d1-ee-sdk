@@ -126,10 +126,13 @@ pub fn read_recording(path: &Path) -> Value {
     .unwrap_or_else(|error| panic!("{} is not JSON: {error}", path.display()))
 }
 
-/// Assert that `steps` reproduce the recording at `path`: the same steps in
-/// the same order with the same statuses; the same frames in the same order
-/// (identifiers, lengths and bytes); each frame within `tolerance`; and each
-/// relayed as the kind `expected_kind(step, id, data)` names.
+/// Assert that `steps` reproduce the recording at `path`: first, for every
+/// step, the same steps in the same order with the same statuses, the same
+/// frames in the same order (identifiers, lengths and bytes) and each frame
+/// relayed as the kind `expected_kind(step, id, data)` names (see
+/// [`compare_frames`]); then each frame within `tolerance`. The bytes of every
+/// step are checked before any timing, so a byte difference is never
+/// reported as a timing one.
 ///
 /// # Panics
 ///
@@ -142,12 +145,48 @@ pub fn compare(
     expected_kind: impl Fn(&str, u64, &str) -> &'static str,
 ) -> Comparison {
     let recorded = read_recording(path);
-    let name = recorded["scenario"]
-        .as_str()
-        .map_or_else(|| path.display().to_string(), str::to_owned);
+    let name = scenario_name(path, &recorded);
     let recorded = recorded["steps"].as_array().expect("recorded steps");
+    let frames = frames_match(&name, steps, recorded, expected_kind);
+    let mut comparison = timings_match(&name, steps, recorded, tolerance);
+    comparison.frames = frames;
+    comparison
+}
+
+/// Assert that `steps` reproduce the recording at `path` except for timing:
+/// the same steps in the same order with the same statuses, the same frames
+/// in the same order (identifiers, lengths and bytes), each relayed as the
+/// kind `expected_kind(step, id, data)` names. Returns the frames compared.
+///
+/// # Panics
+///
+/// On any difference, naming the step and the frame.
+#[must_use]
+pub fn compare_frames(
+    path: &Path,
+    steps: &[Value],
+    expected_kind: impl Fn(&str, u64, &str) -> &'static str,
+) -> usize {
+    let recorded = read_recording(path);
+    let name = scenario_name(path, &recorded);
+    let recorded = recorded["steps"].as_array().expect("recorded steps");
+    frames_match(&name, steps, recorded, expected_kind)
+}
+
+fn scenario_name(path: &Path, recorded: &Value) -> String {
+    recorded["scenario"]
+        .as_str()
+        .map_or_else(|| path.display().to_string(), str::to_owned)
+}
+
+fn frames_match(
+    name: &str,
+    steps: &[Value],
+    recorded: &[Value],
+    expected_kind: impl Fn(&str, u64, &str) -> &'static str,
+) -> usize {
     assert_eq!(steps.len(), recorded.len(), "{name}: the step count");
-    let mut comparison = Comparison::default();
+    let mut compared = 0;
     for (step, expected) in steps.iter().zip(recorded) {
         let step_name = expected["step"].as_str().unwrap_or_default();
         let label = format!("{name}: {step_name}");
@@ -162,8 +201,7 @@ pub fn compare(
                 .collect()
         };
         assert_eq!(strip(frames), strip(expected_frames), "{label}: the frames");
-        let mut previous: Option<(u64, u64)> = None;
-        for (index, (frame, was)) in frames.iter().zip(expected_frames).enumerate() {
+        for (index, frame) in frames.iter().enumerate() {
             let id = frame["id"].as_u64().expect("an id");
             let data = frame["data"].as_str().expect("data");
             assert_eq!(
@@ -171,6 +209,26 @@ pub fn compare(
                 Some(expected_kind(step_name, id, data)),
                 "{label}: frame {index} ({id:#x} {data}) relayed as the wrong kind"
             );
+            compared += 1;
+        }
+    }
+    compared
+}
+
+fn timings_match(
+    name: &str,
+    steps: &[Value],
+    recorded: &[Value],
+    tolerance: Tolerance,
+) -> Comparison {
+    let mut comparison = Comparison::default();
+    for (step, expected) in steps.iter().zip(recorded) {
+        let step_name = expected["step"].as_str().unwrap_or_default();
+        let label = format!("{name}: {step_name}");
+        let frames = step["frames"].as_array().expect("frames");
+        let expected_frames = expected["frames"].as_array().expect("recorded frames");
+        let mut previous: Option<(u64, u64)> = None;
+        for (index, (frame, was)) in frames.iter().zip(expected_frames).enumerate() {
             let at = frame["t_us"].as_u64().expect("an offset");
             let was = was["t_us"].as_u64().expect("a recorded offset");
             let offset = at.abs_diff(was);
@@ -178,7 +236,7 @@ pub fn compare(
                 + tolerance.per_frame_us * u64::try_from(index).expect("a few hundred");
             assert!(
                 offset <= allowed,
-                "{label}: frame {index} at {at} us, recorded at {was} us (tolerance {allowed} us)"
+                "{label}: timing: frame {index} at {at} us, recorded at {was} us (tolerance {allowed} us)"
             );
             if let (Some(gap_tolerance), Some((at_before, was_before))) =
                 (tolerance.gap_us, previous)
@@ -186,7 +244,7 @@ pub fn compare(
                 let gap = (at - at_before).abs_diff(was - was_before);
                 assert!(
                     gap <= gap_tolerance,
-                    "{label}: frame {index} came {} us after the one before it, recorded {} us",
+                    "{label}: timing: frame {index} came {} us after the one before it, recorded {} us",
                     at - at_before,
                     was - was_before
                 );
@@ -194,8 +252,53 @@ pub fn compare(
             }
             previous = Some((at, was));
             comparison.offset_us = comparison.offset_us.max(offset);
-            comparison.frames += 1;
         }
     }
     comparison
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str, t_us: u64, data: &str) -> Value {
+        json!({"step": name, "status": 200, "frames": [
+            {"t_us": t_us, "id": 1, "data": data, "kind": "motion"},
+        ]})
+    }
+
+    fn panic_text(run: impl FnOnce() + std::panic::UnwindSafe) -> String {
+        let payload = std::panic::catch_unwind(run).expect_err("a difference");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    const TOLERANCE: Tolerance = Tolerance {
+        base_us: 1_000,
+        per_frame_us: 0,
+        gap_us: None,
+    };
+
+    #[test]
+    fn a_byte_difference_is_reported_before_an_earlier_timing_difference() {
+        let recorded = [step("a", 0, "00"), step("b", 0, "01")];
+        let run = [step("a", 50_000, "00"), step("b", 0, "02")];
+        let text = panic_text(|| {
+            let _ = frames_match("s", &run, &recorded, |_, _, _| "motion");
+        });
+        assert!(text.contains("s: b: the frames"), "{text}");
+    }
+
+    #[test]
+    fn a_timing_difference_alone_passes_the_frame_check_and_fails_the_timing() {
+        let recorded = [step("a", 0, "00")];
+        let run = [step("a", 50_000, "00")];
+        assert_eq!(frames_match("s", &run, &recorded, |_, _, _| "motion"), 1);
+        let text = panic_text(|| {
+            let _ = timings_match("s", &run, &recorded, TOLERANCE);
+        });
+        assert!(text.contains("s: a: timing: frame 0"), "{text}");
+    }
 }

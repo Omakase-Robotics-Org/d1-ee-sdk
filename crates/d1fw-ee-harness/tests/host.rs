@@ -2,6 +2,10 @@
 //! statuses, the stop, the relay's gates over a simulated device, and the
 //! lifecycle of a provider process.
 
+// Linux only: d1-ee-sdk's shared-memory transport opens its segments
+// under /dev/shm.
+#![cfg(target_os = "linux")]
+
 use std::{
     process::Command,
     sync::{Arc, Mutex, atomic::Ordering},

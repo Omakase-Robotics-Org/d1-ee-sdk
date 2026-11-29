@@ -1,6 +1,10 @@
 //! The SDK's rules, seen from a raw client of the contract: what reaches
 //! the provider, what is answered without reaching it, and what is dropped.
 
+// Linux only: d1-ee-sdk's shared-memory transport opens its segments
+// under /dev/shm.
+#![cfg(target_os = "linux")]
+
 use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
