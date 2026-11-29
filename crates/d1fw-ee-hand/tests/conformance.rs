@@ -3,6 +3,9 @@
 //! command: a motion frame per enable and per target, a stop frame per
 //! disable. The run starts this test binary as the provider process: given
 //! the provider's command line (it carries `--prefix`), it is that process.
+//! Run twice: as is (the call trace is written, the strict restart check
+//! applies), and behind a wrapper that removes the trace variable (a
+//! provider without the trace, checked by its frames alone).
 
 use std::process::ExitCode;
 
@@ -10,7 +13,7 @@ use d1fw_canfd::{CanFdBus, CanFdFrame, FrameKind};
 use d1fw_ee_hand::{
     HandFacts, HandLink, HandSample, Side,
     app::{self, HandDevice},
-    harness::{self, Expected},
+    harness::{self, Expected, RestartCheck},
     link::{CommandsWaiting, ReadError},
     sim::SimBus,
 };
@@ -92,25 +95,59 @@ impl HandDevice for FrameHand {
     }
 }
 
+/// A provider process that writes no call trace: this binary started by a
+/// shell script with the trace variable removed from its environment.
+fn untraced_wrapper(binary: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script =
+        std::env::temp_dir().join(format!("d1fw-ee-hand-untraced-{}.sh", std::process::id()));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec env -u D1FW_EE_HAND_CALL_TRACE '{}' \"$@\"\n",
+            binary.display()
+        ),
+    )
+    .expect("write the wrapper");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("make the wrapper executable");
+    script
+}
+
 fn main() -> ExitCode {
     if std::env::args().any(|arg| arg == "--prefix") {
         return app::main(FrameHand);
     }
     let binary = std::env::current_exe().expect("this test's binary");
-    tokio::runtime::Builder::new_multi_thread()
+    let expected = Expected {
+        driver: "frame-hand",
+        model: "test/frame-hand",
+        node: NODE,
+        tool_mass_kg: MASS_KG,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("a runtime")
-        .block_on(harness::conformance(
-            &binary,
-            SimBus::new(|_| Vec::new()),
-            &Expected {
-                driver: "frame-hand",
-                model: "test/frame-hand",
-                node: NODE,
-                tool_mass_kg: MASS_KG,
-            },
-        ));
-    println!("test the_hand_main_conforms ... ok");
+        .expect("a runtime");
+
+    // The SDK's hand main writes the call trace: the strict restart check.
+    let check = runtime.block_on(harness::conformance_checked(
+        &binary,
+        SimBus::new(|_| Vec::new()),
+        &expected,
+    ));
+    assert_eq!(check, RestartCheck::CallTrace);
+    println!("test the_hand_main_conforms_by_its_call_trace ... ok");
+
+    // A provider without the trace still conforms, by its frames alone.
+    let wrapper = untraced_wrapper(&binary);
+    let check = runtime.block_on(harness::conformance_checked(
+        &wrapper,
+        SimBus::new(|_| Vec::new()),
+        &expected,
+    ));
+    let _ = std::fs::remove_file(&wrapper);
+    assert_eq!(check, RestartCheck::FramesOnly);
+    println!("test an_untraced_provider_conforms_by_its_frames ... ok");
     ExitCode::SUCCESS
 }

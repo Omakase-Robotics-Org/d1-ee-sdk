@@ -309,7 +309,10 @@ impl Drop for CallTraceFile {
 /// stop frame, is the one stop the runtime makes before its first motion),
 /// and SIGTERM ends it with status 0. The calls are counted from the
 /// provider's call trace, which the run turns on in the process's
-/// environment.
+/// environment; a provider that writes none (one not served by this SDK's
+/// `HandProvider`) is checked by its frames alone, as before the trace: at
+/// most one stop frame and no motion frame after the restart. The run then
+/// prints a warning that the stale-stop check was skipped.
 ///
 /// # Panics
 ///
@@ -319,6 +322,30 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
     device: B,
     expected: &Expected,
 ) {
+    conformance_checked(binary, device, expected).await;
+}
+
+/// How [`conformance_checked`] checked the restarted provider's stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartCheck {
+    /// By the provider's call trace: exactly one `stop` call and one stop
+    /// frame, and no motion before them.
+    CallTrace,
+    /// The provider wrote no call trace: by its frames alone (at most one
+    /// stop frame, no motion frame); the stale-stop check was skipped.
+    FramesOnly,
+}
+
+/// [`conformance`], answering how the restart was checked.
+///
+/// # Panics
+///
+/// As [`conformance`].
+pub async fn conformance_checked<B: CanFdBus + Clone + 'static>(
+    binary: &Path,
+    device: B,
+    expected: &Expected,
+) -> RestartCheck {
     let wait = Duration::from_secs(10);
     let root = ShmRoot::scratch();
     let recorder = Recorder::new(device);
@@ -400,17 +427,56 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
     // its start stop, which sends one disable. Acting on the old stop as
     // well would add a `stop` call that the hand's idempotent stop keeps off
     // the wire, so the calls are counted at the provider, not on the wire.
-    assert!(
-        first_trace.calls().iter().any(|call| call == "stop-call"),
-        "the provider traced no call: is it a HandProvider of this SDK? {:?}",
-        first_trace.calls()
-    );
+    let traced = !first_trace.lines().is_empty();
     recorder.take();
     let restart_trace = CallTraceFile::new(&root, "restart");
     let process = start(binary, &root, &restart_trace);
     host.until_available(wait).await;
+    let check = if traced {
+        restart_strict(&host, &recorder, &restart_trace, wait).await;
+        RestartCheck::CallTrace
+    } else {
+        eprintln!(
+            "warning: conformance: the provider process wrote no call trace \
+             ({}), so the check that a restarted provider does not act on the \
+             daemon's old stop was skipped; checked by frames only: at most \
+             one stop frame and no motion frame after the restart",
+            crate::provider::CALL_TRACE
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after_restart = recorder.take_kinds();
+        assert!(
+            after_restart
+                .iter()
+                .filter(|kind| **kind == FrameKind::Stop)
+                .count()
+                <= 1
+                && !after_restart.contains(&FrameKind::Motion),
+            "the restarted provider sent more than its start stop: {after_restart:?}"
+        );
+        host.set(&set(1.0, None))
+            .await
+            .expect("the restarted provider drives the hand");
+        RestartCheck::FramesOnly
+    };
+
+    let status = process.terminate();
+    assert!(
+        status.success(),
+        "SIGTERM ends the provider cleanly: {status}"
+    );
+    check
+}
+
+/// The restart check of a provider that writes the call trace.
+async fn restart_strict<B: CanFdBus>(
+    host: &Host,
+    recorder: &Recorder<B>,
+    restart_trace: &CallTraceFile,
+    wait: Duration,
+) {
     restart_trace.until_daemon_seen(wait).await;
-    let mut after_restart = until_frame(&recorder, FrameKind::Stop, wait).await;
+    let mut after_restart = until_frame(recorder, FrameKind::Stop, wait).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     after_restart.extend(recorder.take_kinds());
     assert_eq!(
@@ -442,12 +508,6 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
         calls[..first_motion],
         ["stop-call".to_owned()],
         "the restarted provider's calls before its first motion: {calls:?}"
-    );
-
-    let status = process.terminate();
-    assert!(
-        status.success(),
-        "SIGTERM ends the provider cleanly: {status}"
     );
 }
 
