@@ -23,6 +23,20 @@ check() {
 }
 check spec/end_effector.shm/1.layout.json crates/d1fw-ee-shm-contract/src/layout.rs
 check spec/flange_bus.shm/1.layout.json crates/d1fw-ee-shm-contract/src/flange/layout.rs
+# The direct-link report pins its layout as LINK_LAYOUT_SHA256, on the line
+# after the declaration.
+link_source=crates/d1fw-ee-link-contract/src/layout.rs
+link_pinned=$(sed -n '/^pub const LINK_LAYOUT_SHA256: &str =$/{n;s/^ *"\([0-9a-f]\{64\}\)";$/\1/p}' "$link_source")
+link_actual=$(sha256sum spec/end_effector_link.shm/1.layout.json | cut -d' ' -f1)
+if [[ -z "$link_pinned" ]]; then
+  echo "FAIL $link_source pins no LINK_LAYOUT_SHA256"
+  status=1
+elif [[ "$link_pinned" != "$link_actual" ]]; then
+  echo "FAIL spec/end_effector_link.shm/1.layout.json sha256 $link_actual, $link_source pins $link_pinned"
+  status=1
+else
+  echo "ok   spec/end_effector_link.shm/1.layout.json $link_actual"
+fi
 # The arm contracts pin their four layouts in one module, one constant each.
 check_arm() {
   local file=$1 name=$2 source=crates/d1fw-arm-shm-contract/src/layout.rs

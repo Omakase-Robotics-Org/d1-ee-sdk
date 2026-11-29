@@ -335,8 +335,11 @@ dependencies = [
 name = "d1fw-ee-harness"
 version = "0.3.1"
 dependencies = [
+ "async-trait",
  "clap",
  "d1fw-canfd",
+ "d1fw-ee-link-contract",
+ "d1fw-ee-manifest",
  "d1fw-ee-provider",
  "d1fw-ee-shm-contract",
  "iceoryx2",
@@ -345,6 +348,16 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "d1fw-ee-link-contract"
+version = "0.3.1"
+dependencies = [
+ "iceoryx2",
+ "serde_json",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]
@@ -365,6 +378,7 @@ name = "d1fw-ee-provider"
 version = "0.3.1"
 dependencies = [
  "async-trait",
+ "d1fw-ee-link-contract",
  "d1fw-ee-provider",
  "d1fw-ee-shm-contract",
  "iceoryx2",

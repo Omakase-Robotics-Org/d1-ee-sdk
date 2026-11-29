@@ -36,6 +36,32 @@ versions follow `0.x` SemVer (README, "Versions").
   file, a `HandProvider` appends one line per `set`, `joints` and `stop`
   call at its entry, and one per change of the daemon's presence. Unset,
   nothing is written. The hand conformance run sets it.
+- The direct-link report, contract `end_effector_link.shm/1`
+  (`spec/end_effector_link.shm/1.md`, `1.layout.json` pinned by SHA-256
+  `963bc320…`): a provider that reaches its device over a bus of the
+  robot's computer (CAN, CAN FD, a USB serial adapter, Ethernet) instead of
+  the daemon's flange relay publishes, on `<base>/link`, the bus it opened,
+  its identity and a device-derived frame counter with the receipt time of
+  the newest frame. New crate `d1fw-ee-link-contract` (no dependency on
+  another crate of this repository): the 408-byte `Report`, its strict
+  decode, the in-order checks, the proof rule and the topic settings.
+- `Provider::link_report()`, a default method returning `None`: a provider
+  that does not implement it compiles unchanged and publishes nothing. The
+  runtime takes the report every 20 ms whatever the state period, and
+  labels it with the declaration epoch read before the call; a report
+  produced before a `redeclare()` is dropped rather than published with the
+  new generation. `LinkReport` and `Transport` are re-exported, the contract
+  crate as `link_contract`.
+- `d1fw_ee_harness::LinkMonitor` (the daemon's side of the link report) and
+  `conformance::link` with `LinkIdentity::from_manifest`, `LinkExpectation`
+  and `LinkDevice`: a direct-link provider's checks over a mock of its
+  device (identity equal to the manifest's, five proofs while streaming,
+  the counter held while the device is frozen or repeats a frame, with
+  reports still coming every period; a provider that publishes too few
+  reports in either phase fails).
+- `d1-ee-test-provider --link <transport>`: no node id and simulated link
+  reports (`LINK_SIMULATED`, protocol `sim`); `TestProvider::set_link` and
+  `TEST_PROVIDER_ID` (`TestRecord` keeps the public fields of 0.3.1).
 
 ### Changed
 

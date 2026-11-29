@@ -6,12 +6,17 @@
 //! change of the daemon's presence to standard output (`set-call <openness>`,
 //! `joints-call <targets>`, `stop-call <n> ok|err`,
 //! `daemon-presence true|false`), for the tests that run it as a child.
+//!
+//! With `--link <transport>` it stands for a direct-link end effector: its
+//! descriptor declares no node id, and it publishes simulated link reports
+//! (`end_effector_link.shm/1`, `LINK_SIMULATED` set) naming that transport.
 
 use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use clap::{Parser, ValueEnum};
 use d1fw_ee_provider::{
-    EXIT_STOP_FAILED, FatalPolicy, ServeOptions, ServiceNames, ShmRoot, TestProvider,
+    Descriptor, EXIT_STOP_FAILED, FatalPolicy, ServeOptions, ServiceNames, ShmRoot, TestProvider,
+    Transport,
     contract::{names, root},
 };
 use tracing::{error, info};
@@ -63,6 +68,11 @@ struct Args {
     /// How a fatal ends the process (test only).
     #[arg(long, value_enum, default_value_t = FatalArg::Exit)]
     fatal_policy: FatalArg,
+    /// Stand for a direct-link end effector on this transport (`can`,
+    /// `canfd`, `usb-serial`, `ethernet`): no node id, simulated link
+    /// reports.
+    #[arg(long, value_parser = |token: &str| token.parse::<Transport>().map_err(|error| error.to_string()))]
+    link: Option<Transport>,
 }
 
 #[tokio::main]
@@ -96,9 +106,17 @@ async fn main() -> ExitCode {
     let mut options = ServeOptions::new(root, names);
     options.node_name = format!("test-provider-{}", args.side);
     options.state_period = Duration::from_millis(args.state_period_ms.clamp(1, 1000));
-    let provider = TestProvider::default();
+    let provider = if args.link.is_some() {
+        TestProvider::with_descriptor(Descriptor {
+            node_id: None,
+            ..TestProvider::gripper_descriptor()
+        })
+    } else {
+        TestProvider::default()
+    };
     provider.set_print_calls(true);
     provider.set_stops_fail(args.stop_result == StopResult::Err);
+    provider.set_link(args.link);
     let provider = Arc::new(provider);
     let served = match args.fatal_policy {
         FatalArg::Exit => d1fw_ee_provider::serve(provider, options).await,

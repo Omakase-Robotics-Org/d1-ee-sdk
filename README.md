@@ -11,11 +11,13 @@ and ships none of them.
 | --- | --- |
 | `spec/end_effector.shm/1.md`, `1.layout.json` | the end-effector contract: services, messages, byte layout, the rules a provider must follow, what the daemon does |
 | `spec/flange_bus.shm/1.md`, `1.layout.json` | the flange relay: the arm's end-module CAN channel, relayed by the daemon to a side's provider |
+| `spec/end_effector_link.shm/1.md`, `1.layout.json` | the direct-link report: the bus a provider that reaches its device itself opened, its identity and a device-derived frame counter, from which the daemon judges presence |
+| `crates/d1fw-ee-link-contract` | the direct-link report in Rust: the message, its strict decode, the in-order and proof checks, the iceoryx2 settings, the layout document and its SHA-256 pin |
 | `crates/d1fw-ee-shm-contract` | both contracts in Rust: names, messages, validation, iceoryx2 settings, the layout documents and their SHA-256 pins |
 | `crates/d1fw-canfd` | the CAN FD frame, the frame kinds (`motion`, `read`, `stop`) and the synchronous bus seam a device driver is written against |
-| `crates/d1fw-ee-provider` | the provider SDK: `Provider`, `serve`, `FlangeBus`, the unit and packaging conventions (`unit`), `TestProvider` (feature `test-support`) |
+| `crates/d1fw-ee-provider` | the provider SDK: `Provider` (with `link_report` for a direct link), `serve`, `FlangeBus`, the unit and packaging conventions (`unit`), `TestProvider` (feature `test-support`) |
 | `crates/d1fw-ee-hand` | what a multi-finger hand provider is built from: the serialized link, the `hand.state/1` detail and its JSON Schema, the relayed channel as a bus, a simulated device, the provider process |
-| `crates/d1fw-ee-harness` | the daemon's side of both contracts for a provider's tests (`Host`), frame recording and golden comparison, the lifecycle conformance run, and `d1-ee-test-provider` |
+| `crates/d1fw-ee-harness` | the daemon's side of the contracts for a provider's tests (`Host`, `LinkMonitor`), frame recording and golden comparison, the lifecycle and direct-link conformance runs, and `d1-ee-test-provider` |
 | `spec/arm_feedback.shm/1.md`, `spec/arm_status.shm/1.md`, `spec/arm_events.shm/1.md`, `spec/arm_command.shm/1.md` (each with `1.layout.json`) | the arm contracts: every arm controller feedback record as the daemon receives it, the daemon's view of the arms, what happens to them, and lease-gated joint commands at up to 1 kHz through the motion guard |
 | `crates/d1fw-arm-shm-contract` | the four arm contracts in Rust: names, messages, the command checks, iceoryx2 settings, the layout documents and their SHA-256 pins |
 | `crates/d1-arm-loopbench` | `d1-arm-loopbench`, a client of the arm contracts that streams commands at a chosen rate and reports the written rate, the daemon-added latency, the end-to-end latency and the controller's missed frames |

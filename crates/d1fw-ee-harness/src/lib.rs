@@ -21,6 +21,9 @@
 //!   device must see.
 //! - [`ProviderProcess`] and [`conformance::lifecycle`] — a provider binary
 //!   as a child process, and the lifecycle every provider must follow.
+//! - [`LinkMonitor`] and [`conformance::link`] — the daemon's side of
+//!   `end_effector_link.shm/1` (the direct-link report), and the checks a
+//!   direct-link provider must pass over a mock of its device.
 //!
 //! The `d1-ee-test-provider` binary serves the SDK's `TestProvider` (a
 //! simulated one-joint gripper) as a process, for a host-side test that
@@ -30,12 +33,14 @@ pub mod conformance;
 mod error;
 pub mod golden;
 mod host;
+mod link;
 mod process;
 mod recorder;
 mod relay;
 
 pub use error::{HostError, HostErrorKind, status};
 pub use host::{Host, HostSettings, JOINTS_FUTURE_TOLERANCE_US, SetRequest};
+pub use link::{LinkMonitor, Received};
 pub use process::ProviderProcess;
 pub use recorder::{Recorder, Sent};
 pub use relay::FlangeSettings;

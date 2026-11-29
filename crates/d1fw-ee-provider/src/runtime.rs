@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use d1fw_ee_link_contract::{self as link_contract, model::Sample};
 use d1fw_ee_shm_contract::{
     clock,
     model::{
@@ -38,7 +39,7 @@ use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
 use tracing::{debug, info, warn};
 
 use crate::{
-    Provider,
+    LinkReport, Provider,
     backing::{self, Backing},
     barrier::{self, Barrier, Fatal, FatalPolicy, Termination},
     check_joints, check_set,
@@ -51,6 +52,10 @@ const TICK: Duration = Duration::from_millis(2);
 /// How long a state read may take before its sample is published as having
 /// no reading.
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How often the provider's link report is taken and published
+/// (`end_effector_link.shm/1` §4 rule 2).
+const LINK_PERIOD: Duration = Duration::from_millis(link_contract::LINK_PERIOD_MS);
 
 /// How a provider is served.
 #[derive(Debug, Clone)]
@@ -114,6 +119,11 @@ pub struct ProviderHandle {
     /// The declaration being served.
     declared: std::sync::Mutex<Descriptor>,
     redeclare: mpsc::Sender<Descriptor>,
+    /// The declaration epoch: 1, raised by each redeclaration after it was
+    /// handed to the port thread. A link report carries the epoch read
+    /// before it was produced and is published only while that is the
+    /// generation the port thread serves.
+    declared_epoch: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     daemon_present: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -174,6 +184,10 @@ impl ProviderHandle {
             .send(descriptor.clone())
             .map_err(|_| ContractError::Transport("the port thread has stopped".to_owned()))?;
         *declared = descriptor;
+        // Under the `declared` lock, after the send: a report produced after
+        // this point is labelled with the new generation, one produced
+        // before it with the old one, which the port thread then drops.
+        self.declared_epoch.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -211,6 +225,13 @@ enum Outbound {
     Tick(Tick),
     CommandDone { id: u64, outcome: CommandOutcome },
     FaultDone { id: u64, outcome: FaultOutcome },
+}
+
+/// A link report handed to the port thread, with the declaration epoch read
+/// before it was produced.
+struct LinkOutbound {
+    report: LinkReport,
+    epoch: u64,
 }
 
 /// Serve `provider` until the returned handle is dropped; on a fatal, end
@@ -268,6 +289,8 @@ pub async fn serve_with(
     let (ready, ready_receiver) = tokio::sync::oneshot::channel();
     let (joints_sender, joints_receiver) = watch::channel::<Option<(JointTargets, u64)>>(None);
     let (redeclare, redeclarations) = mpsc::channel();
+    let (links, link_receiver) = mpsc::channel();
+    let declared_epoch = Arc::new(AtomicU64::new(1));
     let settled = Arc::new(AtomicU64::new(0));
     let barrier = Arc::new(Barrier::new());
     let (fatal_sender, fatal) = watch::channel(None);
@@ -288,13 +311,22 @@ pub async fn serve_with(
         };
         std::thread::Builder::new()
             .name("ee-provider-ports".to_owned())
-            .spawn(move || run_ports(context, &outbound_receiver, &redeclarations, ready))
+            .spawn(move || {
+                run_ports(
+                    context,
+                    &outbound_receiver,
+                    &redeclarations,
+                    &link_receiver,
+                    ready,
+                );
+            })
             .map_err(|error| ContractError::Transport(format!("spawn the port thread: {error}")))?
     };
     let mut handle = ProviderHandle {
         instance_id,
         declared: std::sync::Mutex::new(descriptor.clone()),
         redeclare,
+        declared_epoch: Arc::clone(&declared_epoch),
         stop,
         daemon_present,
         thread: Some(thread),
@@ -327,6 +359,11 @@ pub async fn serve_with(
             .tasks
             .push(tokio::spawn(forward_ticks(ticks, outbound)));
     }
+    handle.tasks.push(tokio::spawn(report_links(
+        Arc::clone(&provider),
+        declared_epoch,
+        links,
+    )));
     handle
         .tasks
         .push(tokio::spawn(barrier::run_watchdog(Arc::clone(&barrier))));
@@ -420,6 +457,28 @@ async fn drive_joints(
     }
 }
 
+/// Take the provider's link report every [`LINK_PERIOD`], whatever the state
+/// period, and hand it to the port thread with the declaration epoch read
+/// before the report was produced.
+async fn report_links(
+    provider: Arc<dyn Provider>,
+    declared_epoch: Arc<AtomicU64>,
+    links: mpsc::Sender<LinkOutbound>,
+) {
+    let mut interval = tokio::time::interval(LINK_PERIOD);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let epoch = declared_epoch.load(Ordering::SeqCst);
+        let Some(report) = provider.link_report() else {
+            continue;
+        };
+        if links.send(LinkOutbound { report, epoch }).is_err() {
+            return;
+        }
+    }
+}
+
 async fn forward_ticks(mut ticks: watch::Receiver<Tick>, outbound: mpsc::Sender<Outbound>) {
     while ticks.changed().await.is_ok() {
         let tick = ticks.borrow_and_update().clone();
@@ -455,6 +514,7 @@ struct Ports {
     heartbeat: Publisher<Ipc, wire::Heartbeat, ()>,
     state: Publisher<Ipc, wire::State, ()>,
     tick: Publisher<Ipc, wire::Tick, ()>,
+    link: Publisher<Ipc, link_contract::wire::Report, ()>,
     joints: Subscriber<Ipc, wire::JointsCommand, ()>,
     control: Subscriber<Ipc, wire::Control, ()>,
     command: CommandServer,
@@ -530,6 +590,18 @@ impl Ports {
             .publisher_builder()
             .create()
             .map_err(|error| transport("create the tick publisher", error))?;
+        let link = backing
+            .watch(
+                &config,
+                link_contract::ports::open_topic(
+                    &node,
+                    &link_contract::names::service_name(names.base()),
+                )
+                .map_err(|error| ContractError::Transport(error.to_string()))?,
+            )?
+            .publisher_builder()
+            .create()
+            .map_err(|error| transport("create the link publisher", error))?;
         let joints = backing
             .watch(
                 &config,
@@ -583,6 +655,7 @@ impl Ports {
             heartbeat,
             state,
             tick,
+            link,
             joints,
             control,
             command,
@@ -600,6 +673,7 @@ struct Seqs {
     heartbeat: u64,
     state: u64,
     tick: u64,
+    link: u64,
     command: u64,
     fault: u64,
 }
@@ -626,6 +700,7 @@ fn run_ports(
     mut context: PortContext,
     outbound: &mpsc::Receiver<Outbound>,
     redeclarations: &mpsc::Receiver<Descriptor>,
+    links: &mpsc::Receiver<LinkOutbound>,
     ready: tokio::sync::oneshot::Sender<Result<(), ContractError>>,
 ) {
     let mut ports = match Ports::open(&context.options) {
@@ -641,6 +716,7 @@ fn run_ports(
     let mut next_backing_check = Instant::now() + backing::PERIOD;
     let mut next_reopen = Instant::now();
     let mut reopen_error: Option<String> = None;
+    let mut link_refusal: Option<String> = None;
     let mut generation = 1;
     let mut seqs = Seqs::default();
     let mut daemon = Daemon::default();
@@ -689,6 +765,9 @@ fn run_ports(
 
         let now = Instant::now();
         let Some(open) = ports.as_ref() else {
+            // A link report has nowhere to go while the services are being
+            // opened again; the next one after the reopen is sent.
+            while links.try_recv().is_ok() {}
             if now >= next_reopen {
                 next_reopen = now + backing::PERIOD;
                 match Ports::open(&context.options) {
@@ -743,6 +822,16 @@ fn run_ports(
                 warn!(?error, "heartbeat publish failed");
             }
         }
+        // After the descriptor, so a report of a new generation never
+        // precedes that generation's descriptor.
+        publish_links(
+            open,
+            &context,
+            generation,
+            &mut seqs.link,
+            &mut link_refusal,
+            links,
+        );
 
         receive_control(open, &context, &mut daemon, now);
         receive_joints(open, &context, generation);
@@ -772,6 +861,54 @@ fn run_ports(
     }
     // Requests still parked are dropped with their ports: the daemon sees
     // the provider go away and reports it, rather than a silent success.
+}
+
+/// Publish the link reports handed over since the last call: each only when
+/// the epoch it was produced in is `generation`, the declaration this
+/// thread serves (`end_effector_link.shm/1` §4 rule 4), and only when it
+/// encodes.
+fn publish_links(
+    ports: &Ports,
+    context: &PortContext,
+    generation: u64,
+    seq: &mut u64,
+    refusal: &mut Option<String>,
+    links: &mpsc::Receiver<LinkOutbound>,
+) {
+    while let Ok(LinkOutbound { report, epoch }) = links.try_recv() {
+        if epoch != generation {
+            debug!(
+                epoch,
+                generation, "link report produced under another declaration dropped"
+            );
+            continue;
+        }
+        let sample = Sample {
+            instance_id: context.instance_id,
+            seq: *seq + 1,
+            mono_ns: clock::monotonic_ns(),
+            descriptor_generation: epoch,
+            report,
+        };
+        match sample.to_wire() {
+            Ok(message) => {
+                *seq += 1;
+                if refusal.take().is_some() {
+                    info!("the provider's link report encodes again");
+                }
+                if let Err(error) = ports.link.send_copy(message) {
+                    debug!(?error, "link report publish failed");
+                }
+            }
+            Err(error) => {
+                let error = error.to_string();
+                if refusal.as_deref() != Some(error.as_str()) {
+                    warn!(%error, "the provider's link report does not encode; not sent");
+                    *refusal = Some(error);
+                }
+            }
+        }
+    }
 }
 
 fn send_outbound(

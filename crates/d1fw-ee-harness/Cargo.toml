@@ -1,6 +1,6 @@
 [package]
 name = "d1fw-ee-harness"
-description = "The daemon's side of end_effector.shm/1 and flange_bus.shm/1 for a provider's tests: declaration, liveness, command validation and pacing, the stop generation, a flange relay over a simulated device, frame recording, golden-frame comparison and a provider process's conformance run"
+description = "The daemon's side of end_effector.shm/1 and flange_bus.shm/1 for a provider's tests: declaration, liveness, command validation and pacing, the stop generation, a flange relay over a simulated device, frame recording, golden-frame comparison, a provider process's conformance run, and the direct-link report's monitor and conformance run"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,8 @@ path = "src/bin/test_provider.rs"
 [dependencies]
 d1fw-canfd.workspace = true
 d1fw-ee-shm-contract.workspace = true
+d1fw-ee-link-contract.workspace = true
+d1fw-ee-manifest.workspace = true
 d1fw-ee-provider = { workspace = true, features = ["test-support"] }
 iceoryx2.workspace = true
 tokio.workspace = true
@@ -25,3 +27,6 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
