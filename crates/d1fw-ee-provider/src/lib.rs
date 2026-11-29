@@ -22,7 +22,12 @@
 //! - a rise of the daemon's stop generation (its `control` topic) calls
 //!   [`Provider::stop`] even when the `stop` request itself did not arrive;
 //! - joint targets reach the provider one at a time, newest first: a target
-//!   superseded while the provider was busy is skipped.
+//!   superseded while the provider was busy is skipped;
+//! - after a stop, no `joints` or `set` accepted before it reaches the
+//!   provider, and motion resumes only after a `stop()` that began once the
+//!   motion calls in flight returned has itself returned `Ok` (the stop
+//!   barrier, [`serve_with`]); when none succeeds the runtime gives up
+//!   ([`Fatal`]).
 //!
 //! A provider whose device sits on the arm's flange CAN channel, which only
 //! the daemon reaches, opens [`FlangeBus`] as well: the sibling contract
@@ -59,6 +64,7 @@ pub use d1fw_ee_shm_contract::{
 use tokio::sync::watch;
 
 mod backing;
+mod barrier;
 mod flange;
 mod grip_force;
 mod runtime;
@@ -67,6 +73,7 @@ mod test_provider;
 mod tool;
 pub mod unit;
 
+pub use barrier::{EXIT_STOP_FAILED, Fatal, FatalPolicy};
 pub use d1fw_ee_shm_contract::flange::{
     FlangeNames,
     model::{ChannelFacts, Counters, Frame, RxFrame, Status as FlangeStatus, TxKind},
@@ -75,7 +82,7 @@ pub use flange::{FlangeBus, FlangeError, FlangeOptions, FlangeStats};
 pub use grip_force::{
     ForceRange, ForceUnit, GripForce, GripForceMode, check_force_percent, force_percent,
 };
-pub use runtime::{ProviderHandle, ServeOptions, serve};
+pub use runtime::{ProviderHandle, ServeOptions, serve, serve_with};
 #[cfg(any(test, feature = "test-support"))]
 pub use test_provider::{
     TEST_DETAIL_SCHEMA, TEST_GUARD_MODEL, TEST_TOOL, TestProvider, TestRecord,

@@ -1,13 +1,39 @@
 //! `d1-ee-test-provider`: the SDK's `TestProvider` (a simulated one-joint
-//! gripper) served as a process on one side, until SIGTERM or SIGINT.
+//! gripper) served as a process on one side, until SIGTERM or SIGINT, or
+//! until the runtime gives up on a stop that keeps failing (status 3).
+//!
+//! It prints every `set`, `joints` and `stop` call it receives and every
+//! change of the daemon's presence to standard output (`set-call <openness>`,
+//! `joints-call <targets>`, `stop-call <n> ok|err`,
+//! `daemon-presence true|false`), for the tests that run it as a child.
 
 use std::{process::ExitCode, sync::Arc, time::Duration};
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use d1fw_ee_provider::{
-    ServeOptions, ServiceNames, ShmRoot, TestProvider,
+    EXIT_STOP_FAILED, FatalPolicy, ServeOptions, ServiceNames, ShmRoot, TestProvider,
     contract::{names, root},
 };
+use tracing::{error, info};
+
+/// What every `stop` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum StopResult {
+    /// Success.
+    Ok,
+    /// A device error.
+    Err,
+}
+
+/// How a fatal ends the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum FatalArg {
+    /// `serve()`: the runtime exits with status 3 itself.
+    Exit,
+    /// `serve_with(.., FatalPolicy::Report)`: this program awaits the fatal
+    /// beside its shutdown signal, cleans up, and returns status 3.
+    Report,
+}
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -31,6 +57,12 @@ struct Args {
     /// How often the state is published, milliseconds.
     #[arg(long, default_value_t = 100)]
     state_period_ms: u64,
+    /// What every `stop` answers (test only).
+    #[arg(long, value_enum, default_value_t = StopResult::Ok)]
+    stop_result: StopResult,
+    /// How a fatal ends the process (test only).
+    #[arg(long, value_enum, default_value_t = FatalArg::Exit)]
+    fatal_policy: FatalArg,
 }
 
 #[tokio::main]
@@ -64,7 +96,17 @@ async fn main() -> ExitCode {
     let mut options = ServeOptions::new(root, names);
     options.node_name = format!("test-provider-{}", args.side);
     options.state_period = Duration::from_millis(args.state_period_ms.clamp(1, 1000));
-    let _handle = match d1fw_ee_provider::serve(Arc::new(TestProvider::default()), options).await {
+    let provider = TestProvider::default();
+    provider.set_print_calls(true);
+    provider.set_stops_fail(args.stop_result == StopResult::Err);
+    let provider = Arc::new(provider);
+    let served = match args.fatal_policy {
+        FatalArg::Exit => d1fw_ee_provider::serve(provider, options).await,
+        FatalArg::Report => {
+            d1fw_ee_provider::serve_with(provider, options, FatalPolicy::Report).await
+        }
+    };
+    let handle = match served {
         Ok(handle) => handle,
         Err(error) => {
             eprintln!("d1-ee-test-provider: {error}");
@@ -74,8 +116,13 @@ async fn main() -> ExitCode {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("install the SIGTERM handler");
     tokio::select! {
-        _ = terminate.recv() => {}
-        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => ExitCode::SUCCESS,
+        _ = tokio::signal::ctrl_c() => ExitCode::SUCCESS,
+        fatal = handle.fatal() => {
+            error!(?fatal, "the provider stops");
+            drop(handle);
+            info!("test provider stopped after a fatal");
+            ExitCode::from(EXIT_STOP_FAILED)
+        }
     }
-    ExitCode::SUCCESS
 }

@@ -18,6 +18,18 @@ memory.
   one at a time; a rise of the daemon's stop generation calls `stop`; the
   heartbeat, the descriptor republish and the state read run on their
   periods. Dropping the returned handle closes every port.
+- The stop barrier, inside `serve`: after a stop (a raised stop generation
+  or a `stop` request) no `joints` or `set` accepted before it reaches the
+  provider, and motion resumes only after a `stop()` that began once the
+  motion calls in flight had returned has returned `Ok`; a runtime starts
+  with that stop pending. A failing barrier `stop()` publishes the state
+  fault `stop-failed: <error>`, refuses `set`, drops joint targets and is
+  retried after 20, 40, 80, 160 and 320 ms; the sixth consecutive failure
+  is a `Fatal::StopFailed`. `serve` then ends the process with
+  `EXIT_STOP_FAILED` (3); `serve_with(.., FatalPolicy::Report)` stops
+  serving and resolves `ProviderHandle::fatal()` instead, for an app with
+  cleanup to run. A motion call that keeps the barrier waiting for more
+  than 2 s publishes the fault `provider call outlived a stop by N s`.
 - `check_set`, `check_joints` — those checks, for a provider's own use.
 - `FlangeBus` — the provider's side of `flange_bus.shm/1`, for a device on
   the arm's flange CAN channel: a port thread of its own publishes the

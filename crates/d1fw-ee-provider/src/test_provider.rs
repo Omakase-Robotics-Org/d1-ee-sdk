@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 use async_trait::async_trait;
@@ -58,6 +58,11 @@ pub struct TestRecord {
     pub stroke_ms: AtomicU64,
     /// The jaw position, radians.
     position: Mutex<f64>,
+    /// Set by [`TestProvider::set_stops_fail`]. Private, as every field
+    /// added after 0.3.1: the public field set stays the 0.3.1 one.
+    stops_fail: AtomicBool,
+    /// Set by [`TestProvider::set_print_calls`].
+    print_calls: AtomicBool,
 }
 
 impl TestRecord {
@@ -142,6 +147,27 @@ impl TestProvider {
         Arc::clone(&self.record)
     }
 
+    /// While `fail` is true, every `stop` answers with a device error (it
+    /// is still counted in [`TestRecord::stops`]).
+    pub fn set_stops_fail(&self, fail: bool) {
+        self.record.stops_fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// While `print` is true, every `set`, `joints` and `stop` call and
+    /// every presence change is printed to standard output at its entry as
+    /// one line: `set-call <openness>`, `joints-call <targets>`,
+    /// `stop-call <n> ok|err` (`n` counting from 1),
+    /// `daemon-presence true|false`.
+    pub fn set_print_calls(&self, print: bool) {
+        self.record.print_calls.store(print, Ordering::Relaxed);
+    }
+
+    fn print(&self, line: impl FnOnce() -> String) {
+        if self.record.print_calls.load(Ordering::Relaxed) {
+            println!("{}", line());
+        }
+    }
+
     fn move_to(&self, position: f64) {
         *self.record.position.lock().expect("position lock") = position;
         self.ticks.send_modify(|tick| {
@@ -166,6 +192,7 @@ impl Provider for TestProvider {
         }
         let wait = command.wait;
         let openness = command.openness;
+        self.print(|| format!("set-call {openness}"));
         self.record.sets.lock().expect("lock").push(command);
         let stroke = self.record.stroke_ms.load(Ordering::Relaxed);
         if wait && stroke > 0 {
@@ -177,6 +204,7 @@ impl Provider for TestProvider {
 
     async fn joints(&self, targets: Vec<f64>, timestamp_us: u64) -> Result<(), ProviderError> {
         let position = targets.first().copied().unwrap_or(OPEN_RAD);
+        self.print(|| format!("joints-call {targets:?}"));
         self.record
             .joints
             .lock()
@@ -205,7 +233,15 @@ impl Provider for TestProvider {
     }
 
     async fn stop(&self) -> Result<(), ProviderError> {
-        self.record.stops.fetch_add(1, Ordering::Relaxed);
+        let n = self.record.stops.fetch_add(1, Ordering::Relaxed) + 1;
+        let fail = self.record.stops_fail.load(Ordering::Relaxed);
+        self.print(|| format!("stop-call {n} {}", if fail { "err" } else { "ok" }));
+        if fail {
+            return Err(ProviderError::new(
+                ErrorKind::Device,
+                "the test provider's stop is set to fail",
+            ));
+        }
         Ok(())
     }
 
@@ -251,6 +287,7 @@ impl Provider for TestProvider {
     }
 
     fn daemon_presence(&self, present: bool) {
+        self.print(|| format!("daemon-presence {present}"));
         self.record.presence.lock().expect("lock").push(present);
     }
 }

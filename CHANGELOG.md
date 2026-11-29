@@ -6,6 +6,56 @@ versions follow `0.x` SemVer (README, "Versions").
 
 ## [Unreleased]
 
+### Added
+
+- The stop barrier in the provider runtime. After a stop (a raised stop
+  generation or a `stop` request), no `joints` or `set` accepted before it
+  reaches the provider; a motion call in flight at the stop is followed by
+  a `stop()` that returned `Ok` before any later motion call; and when no
+  `stop()` succeeds, no motion call is made again. A runtime starts with a
+  stop pending, so a provider's first motion follows a successful `stop()`.
+  A failing barrier `stop()` publishes the state fault
+  `stop-failed: <error>` (`set` is refused, joint targets are dropped) and is
+  retried after 20, 40, 80, 160 and 320 ms; the sixth consecutive failure
+  stops the runtime. A motion call that keeps the barrier waiting for more
+  than 2 s publishes the fault `provider call outlived a stop by N s`. The
+  wire, the layouts and the `Provider` trait are unchanged.
+- `serve_with(provider, options, FatalPolicy)`, `Fatal`, `FatalPolicy`,
+  `EXIT_STOP_FAILED` (3) and `ProviderHandle::fatal()`. `serve` keeps its
+  signature and is `serve_with(.., FatalPolicy::Exit)`: on the fatal the
+  process exits with status 3. Under `FatalPolicy::Report` the runtime
+  stops serving and `fatal()` resolves, for an app that runs its own
+  cleanup. `ServeOptions` keeps its six public fields.
+- `d1fw_ee_hand::app::start_with`; the hand main serves under
+  `FatalPolicy::Report`, drops the hand on the fatal and exits with
+  status 3.
+- `d1-ee-test-provider --stop-result ok|err --fatal-policy exit|report`,
+  and `TestProvider::set_stops_fail` / `TestProvider::set_print_calls`
+  (`TestRecord` keeps the public fields of 0.3.1).
+- The hand provider's call trace: with `D1FW_EE_HAND_CALL_TRACE` set to a
+  file, a `HandProvider` appends one line per `set`, `joints` and `stop`
+  call at its entry, and one per change of the daemon's presence. Unset,
+  nothing is written. The hand conformance run sets it.
+
+### Changed
+
+- A provider now receives more `stop()` calls: the runtime's start stop,
+  and one barrier stop after each stop event, besides the early and the
+  command stop it received before (`stop()` is required to be idempotent).
+  The hand conformance run expects of a restarted hand exactly one `stop`
+  call (counted by the call trace, as a hand's idempotent stop sends no
+  frame for a repeated call), exactly one stop frame, and no motion before
+  that stop, and no `stop` call after the first motion; before, it
+  expected no stop frame. A provider process that writes no call trace (one
+  not served by this SDK's `HandProvider`) still passes when its frames hold,
+  as before (at most one stop frame and no motion frame after the restart),
+  but the stale-stop claim is then not proven: the run prints `UNPROVEN` to
+  standard error. `harness::conformance_checked` answers
+  `RestartCheck::Proven` or `RestartCheck::Unproven`; a caller that requires
+  the proof asserts `RestartCheck::is_proven`. `harness::conformance` keeps
+  its signature. The run now waits for the frames it checks for to be
+  relayed instead of reading them at once.
+
 ## [0.3.1] - 2026-11-15
 
 ### Fixed
