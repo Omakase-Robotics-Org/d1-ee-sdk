@@ -172,7 +172,10 @@ async fn only_a_set_for_this_instance_generation_and_deadline_runs() {
         "only the valid set ran"
     );
 
-    // A stop runs whoever it was addressed to.
+    // A stop runs whoever it was addressed to. Before it, the stop barrier's
+    // start stop ran (the set above waited for it); the request then runs
+    // as the command stop and is followed by one barrier stop.
+    assert_eq!(record.stops.load(Ordering::Relaxed), 1);
     let stop = CommandEnvelope {
         target_instance_id: 1,
         descriptor_generation: 0,
@@ -180,7 +183,16 @@ async fn only_a_set_for_this_instance_generation_and_deadline_runs() {
         command: Command::Stop,
     };
     assert_eq!(daemon.command(&stop).await, Ok(()));
-    assert_eq!(record.stops.load(Ordering::Relaxed), 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while record.stops.load(Ordering::Relaxed) < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "no barrier stop after the request"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(record.stops.load(Ordering::Relaxed), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

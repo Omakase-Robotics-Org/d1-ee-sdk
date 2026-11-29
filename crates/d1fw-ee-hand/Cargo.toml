@@ -29,3 +29,8 @@ d1fw-ee-harness = { workspace = true, optional = true }
 
 [dev-dependencies]
 jsonschema.workspace = true
+
+# A9b-r: the hand main as a child process; the test binary is that child too.
+[[test]]
+name = "fatal_exit"
+harness = false

@@ -7,7 +7,8 @@ use std::{process::ExitCode, sync::Arc, time::Duration};
 use clap::Parser;
 use d1fw_canfd::CanFdBus;
 use d1fw_ee_provider::{
-    FlangeBus, FlangeNames, FlangeOptions, ProviderHandle, ServeOptions, ServiceNames, ShmRoot,
+    EXIT_STOP_FAILED, FatalPolicy, FlangeBus, FlangeNames, FlangeOptions, ProviderHandle,
+    ServeOptions, ServiceNames, ShmRoot,
     contract::{flange, names, root},
 };
 use tracing::{info, warn};
@@ -240,6 +241,21 @@ async fn find<D: HandDevice>(
 ///
 /// The services of the side cannot be served (another provider holds them).
 pub async fn start<D: HandDevice>(device: D, options: &HandOptions) -> Result<Running, String> {
+    start_with(device, options, FatalPolicy::Exit).await
+}
+
+/// [`start`] with the runtime's fatal policy (`d1fw_ee_provider::serve_with`):
+/// under [`FatalPolicy::Report`] the caller awaits
+/// `running.provider.fatal()` and ends the process itself.
+///
+/// # Errors
+///
+/// As [`start`].
+pub async fn start_with<D: HandDevice>(
+    device: D,
+    options: &HandOptions,
+    on_fatal: FatalPolicy,
+) -> Result<Running, String> {
     let device = Arc::new(device);
     let facts = device.facts();
     let (bus, flange): (Box<dyn Fn() -> Box<dyn CanFdBus> + Send + Sync>, _) = if options.sim {
@@ -280,7 +296,7 @@ pub async fn start<D: HandDevice>(device: D, options: &HandOptions) -> Result<Ru
     let mut serve_options = ServeOptions::new(options.root.clone(), options.service.clone());
     serve_options.node_name = format!("ee-hand-{}", options.side.as_str());
     serve_options.state_period = options.state_period;
-    let provider = d1fw_ee_provider::serve(Arc::new(provider), serve_options)
+    let provider = d1fw_ee_provider::serve_with(Arc::new(provider), serve_options, on_fatal)
         .await
         .map_err(|error| error.to_string())?;
     Ok(Running {
@@ -321,7 +337,8 @@ impl CanFdBus for Shared {
 }
 
 /// The provider process: parse the command line, serve the hand until
-/// SIGTERM or SIGINT, and exit.
+/// SIGTERM or SIGINT (status 0), or until the runtime gives up because no
+/// stop succeeded (status [`EXIT_STOP_FAILED`], after the same cleanup).
 #[must_use]
 pub fn main<D: HandDevice>(device: D) -> ExitCode {
     let args = Args::parse();
@@ -351,7 +368,7 @@ pub fn main<D: HandDevice>(device: D) -> ExitCode {
         }
     };
     runtime.block_on(async move {
-        let running = match start(device, &options).await {
+        let running = match start_with(device, &options, FatalPolicy::Report).await {
             Ok(running) => running,
             Err(error) => {
                 tracing::error!(%error, "the hand cannot be served");
@@ -366,10 +383,19 @@ pub fn main<D: HandDevice>(device: D) -> ExitCode {
             node = running.node,
             "hand provider serving"
         );
-        shutdown_signal().await;
-        info!("hand provider stopping");
-        drop(running);
-        ExitCode::SUCCESS
+        tokio::select! {
+            () = shutdown_signal() => {
+                info!("hand provider stopping");
+                drop(running);
+                ExitCode::SUCCESS
+            }
+            fatal = running.provider.fatal() => {
+                tracing::error!(?fatal, "the provider stops");
+                drop(running);
+                info!("hand provider stopped after a fatal");
+                ExitCode::from(EXIT_STOP_FAILED)
+            }
+        }
     })
 }
 

@@ -40,6 +40,7 @@ use tracing::{debug, info, warn};
 use crate::{
     Provider,
     backing::{self, Backing},
+    barrier::{self, Barrier, Fatal, FatalPolicy, Termination},
     check_joints, check_set,
 };
 
@@ -117,6 +118,8 @@ pub struct ProviderHandle {
     daemon_present: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     tasks: Vec<JoinHandle<()>>,
+    /// Set once the runtime has stopped on a fatal.
+    fatal: watch::Receiver<Option<Fatal>>,
 }
 
 impl std::fmt::Debug for ProviderHandle {
@@ -174,6 +177,17 @@ impl ProviderHandle {
         Ok(())
     }
 
+    /// Pending while the runtime serves; resolves once it has stopped on a
+    /// fatal (under [`FatalPolicy::Report`]; under [`FatalPolicy::Exit`] the
+    /// process has ended by then).
+    pub async fn fatal(&self) -> Fatal {
+        let mut fatal = self.fatal.clone();
+        match fatal.wait_for(Option::is_some).await {
+            Ok(fatal) => fatal.clone().expect("waited for a fatal"),
+            Err(_) => std::future::pending().await,
+        }
+    }
+
     fn halt(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         for task in self.tasks.drain(..) {
@@ -199,7 +213,9 @@ enum Outbound {
     FaultDone { id: u64, outcome: FaultOutcome },
 }
 
-/// Serve `provider` until the returned handle is dropped.
+/// Serve `provider` until the returned handle is dropped; on a fatal, end
+/// the process with [`barrier::EXIT_STOP_FAILED`]. This is
+/// [`serve_with`]`(provider, options, FatalPolicy::Exit)`.
 ///
 /// Must be called from within a tokio runtime, which the provider's calls
 /// run on. Returns once every port exists.
@@ -214,6 +230,32 @@ pub async fn serve(
     provider: Arc<dyn Provider>,
     options: ServeOptions,
 ) -> Result<ProviderHandle, ContractError> {
+    serve_with(provider, options, FatalPolicy::Exit).await
+}
+
+/// [`serve`] with an explicit fatal policy: what the runtime does once no
+/// barrier `stop()` succeeded in six consecutive attempts.
+///
+/// Every motion call (`joints`, `set`) runs only while no stop is pending:
+/// after a stop event (a raised stop generation or a `stop` request) the
+/// runtime calls `stop()` once the motion calls in flight have returned,
+/// and lets motion through again only after that call returned `Ok`; a
+/// command issued before the stop is never run after it. A runtime starts
+/// with a stop pending, so its first motion follows a successful `stop()`.
+/// While a barrier `stop()` is failing, the state's fault reads
+/// `stop-failed: <error>`, `set` is refused and joint targets are dropped;
+/// it is retried after 20, 40, 80, 160 and 320 ms, and a sixth consecutive
+/// failure is a [`Fatal::StopFailed`]: the runtime stops serving and acts
+/// on `on_fatal`.
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_with(
+    provider: Arc<dyn Provider>,
+    options: ServeOptions,
+    on_fatal: FatalPolicy,
+) -> Result<ProviderHandle, ContractError> {
     options.validate()?;
     let descriptor = provider.descriptor();
     let instance_id = model::new_instance_id();
@@ -224,9 +266,11 @@ pub async fn serve(
     let daemon_present = Arc::new(AtomicBool::new(false));
     let (outbound, outbound_receiver) = mpsc::channel();
     let (ready, ready_receiver) = tokio::sync::oneshot::channel();
-    let (joints_sender, joints_receiver) = watch::channel::<Option<JointTargets>>(None);
+    let (joints_sender, joints_receiver) = watch::channel::<Option<(JointTargets, u64)>>(None);
     let (redeclare, redeclarations) = mpsc::channel();
     let settled = Arc::new(AtomicU64::new(0));
+    let barrier = Arc::new(Barrier::new());
+    let (fatal_sender, fatal) = watch::channel(None);
 
     let thread = {
         let context = PortContext {
@@ -240,6 +284,7 @@ pub async fn serve(
             outbound: outbound.clone(),
             joints: joints_sender,
             settled: Arc::clone(&settled),
+            barrier: Arc::clone(&barrier),
         };
         std::thread::Builder::new()
             .name("ee-provider-ports".to_owned())
@@ -254,6 +299,7 @@ pub async fn serve(
         daemon_present,
         thread: Some(thread),
         tasks: Vec::new(),
+        fatal,
     };
     match ready_receiver.await {
         Ok(Ok(())) => {}
@@ -274,12 +320,30 @@ pub async fn serve(
     handle.tasks.push(tokio::spawn(drive_joints(
         Arc::clone(&provider),
         joints_receiver,
+        Arc::clone(&barrier),
     )));
     if let Some(ticks) = provider.ticks() {
         handle
             .tasks
             .push(tokio::spawn(forward_ticks(ticks, outbound)));
     }
+    handle
+        .tasks
+        .push(tokio::spawn(barrier::run_watchdog(Arc::clone(&barrier))));
+    // Everything but the worker, which aborts them on a fatal.
+    let abortable = Arc::new(std::sync::Mutex::new(
+        handle.tasks.iter().map(JoinHandle::abort_handle).collect(),
+    ));
+    handle.tasks.push(tokio::spawn(barrier::run_worker(
+        Arc::clone(&barrier),
+        Arc::clone(&provider),
+        Termination {
+            halt: Arc::clone(&handle.stop),
+            tasks: abortable,
+            fatal: Arc::new(fatal_sender),
+            policy: on_fatal,
+        },
+    )));
     info!(
         contract = d1fw_ee_shm_contract::CONTRACT,
         service = options.names.base(),
@@ -329,18 +393,30 @@ async fn read_states(
     }
 }
 
-/// Hand the newest joint targets to the provider, one call at a time.
+/// Hand the newest joint targets to the provider, one call at a time, each
+/// through the stop barrier: a target accepted before a stop is dropped,
+/// and one accepted after it waits for the barrier stop.
 async fn drive_joints(
     provider: Arc<dyn Provider>,
-    mut targets: watch::Receiver<Option<JointTargets>>,
+    mut targets: watch::Receiver<Option<(JointTargets, u64)>>,
+    barrier: Arc<Barrier>,
 ) {
     while targets.changed().await.is_ok() {
-        let Some(command) = targets.borrow_and_update().clone() else {
+        let Some((command, epoch)) = targets.borrow_and_update().clone() else {
             continue;
         };
+        let Some(admitted) = barrier.admit(epoch).await else {
+            debug!("joint targets accepted before a stop dropped");
+            continue;
+        };
+        if targets.has_changed().unwrap_or(false) {
+            // A newer target (or a stop) arrived while this one waited.
+            continue;
+        }
         if let Err(error) = provider.joints(command.targets, command.timestamp_us).await {
             debug!(%error, "joint targets refused by the provider");
         }
+        drop(admitted);
     }
 }
 
@@ -362,9 +438,10 @@ struct PortContext {
     stop: Arc<AtomicBool>,
     daemon_present: Arc<AtomicBool>,
     outbound: mpsc::Sender<Outbound>,
-    joints: watch::Sender<Option<JointTargets>>,
+    joints: watch::Sender<Option<(JointTargets, u64)>>,
     /// Counts the commands that completed; see [`read_states`].
     settled: Arc<AtomicU64>,
+    barrier: Arc<Barrier>,
 }
 
 type CommandServer = Server<Ipc, wire::CommandRequest, (), wire::CommandResponse, ()>;
@@ -712,6 +789,9 @@ fn send_outbound(
         // nowhere to go; the next one after the reopen is sent.
         Outbound::State(_) | Outbound::Tick(_) if ports.is_none() => {}
         Outbound::State(mut state) => {
+            if let Some(fault) = context.barrier.fault() {
+                state.fault = Some(fault);
+            }
             // An array the descriptor does not declare is sent as NaN
             // throughout, as the contract requires of a provider.
             let capabilities = &context.descriptor.capabilities;
@@ -785,6 +865,7 @@ fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, no
             }
         };
         let sender = sample.payload().header.instance_id;
+        let stamped = sample.payload().header.mono_ns;
         daemon.last_seen = Some(now);
         if sender != daemon.instance_id {
             // A daemon seen for the first time (this provider started, or
@@ -796,6 +877,10 @@ fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, no
         }
         if control.stop_generation > daemon.stop_generation {
             daemon.stop_generation = control.stop_generation;
+            context.barrier.raise(stamped);
+            context.joints.send_replace(None);
+            // The early stop, as before the barrier: best effort, it never
+            // settles the barrier.
             let provider = Arc::clone(&context.provider);
             context.runtime.spawn(async move {
                 if let Err(error) = provider.stop().await {
@@ -842,8 +927,16 @@ fn receive_joints(ports: &Ports, context: &PortContext, generation: u64) {
         debug!(age_ms = age_ns / 1_000_000, "stale joint targets dropped");
     } else if let Err(error) = check_joints(&context.descriptor, &targets.targets) {
         warn!(%error, "joint targets refused");
+    } else if context.barrier.issued_before_stop(targets.issued_mono_ns) {
+        debug!("joint targets issued before a stop dropped");
+    } else if let Some(fault) = context.barrier.fault() {
+        debug!(
+            fault,
+            "joint targets dropped while the stop barrier is faulted"
+        );
     } else {
-        context.joints.send_replace(Some(targets));
+        let epoch = context.barrier.epoch();
+        context.joints.send_replace(Some((targets, epoch)));
     }
 }
 
@@ -865,8 +958,12 @@ fn receive_commands(
             }
         };
         let outcome = match triage(context, generation, request.payload()) {
-            Triage::Run(set) => {
-                dispatch_command(context, parked, next_id, request, set);
+            Triage::Run(run) => {
+                if run.is_none() {
+                    context.barrier.raise(request.payload().header.mono_ns);
+                    context.joints.send_replace(None);
+                }
+                dispatch_command(context, parked, next_id, request, run);
                 continue;
             }
             Triage::Answer(outcome) => outcome,
@@ -881,10 +978,18 @@ fn receive_commands(
     }
 }
 
+/// A `set` to run: the command, the barrier epoch it was accepted in, and
+/// its start deadline.
+struct SetRun {
+    set: model::SetCommand,
+    epoch: u64,
+    start_by_mono_ns: u64,
+}
+
 /// What to do with one `command` request.
 enum Triage {
     /// Run it on the provider: a `set` when given, a stop otherwise.
-    Run(Option<model::SetCommand>),
+    Run(Option<SetRun>),
     /// Answer it now without running it.
     Answer(CommandOutcome),
 }
@@ -916,29 +1021,55 @@ fn triage(context: &PortContext, generation: u64, message: &wire::CommandRequest
     if clock::monotonic_ns() > envelope.start_by_mono_ns {
         return stale("the request arrived after its start deadline");
     }
-    match check_set(&context.descriptor, &set) {
-        Ok(()) => Triage::Run(Some(set)),
-        Err(error) => Triage::Answer(Err(error)),
+    if let Err(error) = check_set(&context.descriptor, &set) {
+        return Triage::Answer(Err(error));
     }
+    if context.barrier.issued_before_stop(message.header.mono_ns) {
+        return stale("the request was issued before a stop");
+    }
+    if let Some(fault) = context.barrier.fault() {
+        return Triage::Answer(Err(ProviderError::new(ErrorKind::Refused, fault)));
+    }
+    Triage::Run(Some(SetRun {
+        set,
+        epoch: context.barrier.epoch(),
+        start_by_mono_ns: envelope.start_by_mono_ns,
+    }))
 }
 
-/// Park a request and run it on the runtime: a `set` when `set` is given,
-/// a stop otherwise.
+/// Park a request and run it on the runtime: a `set` when `run` is given,
+/// through the stop barrier; a stop otherwise (the command stop, which is
+/// answered from its own result and never settles the barrier).
 fn dispatch_command(
     context: &PortContext,
     parked: &mut HashMap<u64, CommandRequest>,
     next_id: &mut u64,
     request: CommandRequest,
-    set: Option<model::SetCommand>,
+    run: Option<SetRun>,
 ) {
     let id = next(next_id);
     parked.insert(id, request);
     let provider = Arc::clone(&context.provider);
     let outbound = context.outbound.clone();
     let settled = Arc::clone(&context.settled);
+    let barrier = Arc::clone(&context.barrier);
     context.runtime.spawn(async move {
-        let outcome = match set {
-            Some(set) => provider.set(set).await,
+        let outcome = match run {
+            Some(run) => match barrier.admit(run.epoch).await {
+                None => Err(ProviderError::new(
+                    ErrorKind::StaleTarget,
+                    "a stop came after the request was accepted",
+                )),
+                Some(_) if clock::monotonic_ns() > run.start_by_mono_ns => Err(ProviderError::new(
+                    ErrorKind::StaleTarget,
+                    "the request passed its start deadline while the stop barrier settled",
+                )),
+                Some(admitted) => {
+                    let outcome = provider.set(run.set).await;
+                    drop(admitted);
+                    outcome
+                }
+            },
             None => provider.stop().await,
         };
         settled.fetch_add(1, Ordering::AcqRel);

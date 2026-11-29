@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 use async_trait::async_trait;
@@ -56,6 +56,13 @@ pub struct TestRecord {
     pub fail_next_set: Mutex<Option<ProviderError>>,
     /// How long a `set` with `wait` takes, milliseconds.
     pub stroke_ms: AtomicU64,
+    /// Every `stop` answers with a device error while set (it is still
+    /// counted in [`TestRecord::stops`]).
+    pub fail_stops: AtomicBool,
+    /// While set, every `set`, `joints` and `stop` call is printed to
+    /// standard output as one line: `set-call <openness>`,
+    /// `joints-call <targets>`, `stop-call <n> ok|err` (`n` counting from 1).
+    pub print_calls: AtomicBool,
     /// The jaw position, radians.
     position: Mutex<f64>,
 }
@@ -142,6 +149,12 @@ impl TestProvider {
         Arc::clone(&self.record)
     }
 
+    fn print(&self, line: impl FnOnce() -> String) {
+        if self.record.print_calls.load(Ordering::Relaxed) {
+            println!("{}", line());
+        }
+    }
+
     fn move_to(&self, position: f64) {
         *self.record.position.lock().expect("position lock") = position;
         self.ticks.send_modify(|tick| {
@@ -166,6 +179,7 @@ impl Provider for TestProvider {
         }
         let wait = command.wait;
         let openness = command.openness;
+        self.print(|| format!("set-call {openness}"));
         self.record.sets.lock().expect("lock").push(command);
         let stroke = self.record.stroke_ms.load(Ordering::Relaxed);
         if wait && stroke > 0 {
@@ -177,6 +191,7 @@ impl Provider for TestProvider {
 
     async fn joints(&self, targets: Vec<f64>, timestamp_us: u64) -> Result<(), ProviderError> {
         let position = targets.first().copied().unwrap_or(OPEN_RAD);
+        self.print(|| format!("joints-call {targets:?}"));
         self.record
             .joints
             .lock()
@@ -205,7 +220,15 @@ impl Provider for TestProvider {
     }
 
     async fn stop(&self) -> Result<(), ProviderError> {
-        self.record.stops.fetch_add(1, Ordering::Relaxed);
+        let n = self.record.stops.fetch_add(1, Ordering::Relaxed) + 1;
+        let fail = self.record.fail_stops.load(Ordering::Relaxed);
+        self.print(|| format!("stop-call {n} {}", if fail { "err" } else { "ok" }));
+        if fail {
+            return Err(ProviderError::new(
+                ErrorKind::Device,
+                "the test provider's stop is set to fail",
+            ));
+        }
         Ok(())
     }
 

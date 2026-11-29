@@ -252,8 +252,9 @@ fn start(binary: &Path, root: &ShmRoot) -> ProviderProcess {
 /// soft-kill latch its motion is refused and its stop passes; killed with
 /// SIGKILL, the side turns unavailable within the stale threshold and a stop
 /// is refused there; restarted, it is taken back, takes the stop raised
-/// while it was away as its baseline (no stop frame), and SIGTERM ends it
-/// with status 0.
+/// while it was away as its baseline (its only stop frame is the one stop
+/// the runtime makes before its first motion), and SIGTERM ends it with
+/// status 0.
 ///
 /// # Panics
 ///
@@ -337,15 +338,23 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
     assert!(host.stop().await.is_err(), "a stop with no provider");
 
     // Restarted: taken back, and the stop raised while it was away is its
-    // baseline, not a stop to act on.
+    // baseline, not a stop to act on. The runtime starts with a stop
+    // pending, so the one stop frame it may send is its start stop; a hand's
+    // stop is idempotent, so acting on the old stop as well would add none,
+    // and two would mean a second disable.
     recorder.take();
     let process = start(binary, &root);
     host.until_available(wait).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let after_restart = recorder.take_kinds();
     assert!(
-        !after_restart.contains(&FrameKind::Stop),
-        "the restarted provider acted on an old stop: {after_restart:?}"
+        after_restart
+            .iter()
+            .filter(|kind| **kind == FrameKind::Stop)
+            .count()
+            <= 1
+            && !after_restart.contains(&FrameKind::Motion),
+        "the restarted provider sent more than its start stop: {after_restart:?}"
     );
     host.set(&set(1.0, None))
         .await
