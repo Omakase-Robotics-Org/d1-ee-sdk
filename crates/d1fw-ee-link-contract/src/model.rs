@@ -191,6 +191,8 @@ pub enum Violation {
         /// The accepted descriptor's.
         accepted: u64,
     },
+    /// `seq` is 0; the sequence starts at 1.
+    SeqZero,
     /// `seq` is not greater than the previous sample's.
     Seq {
         /// The sample's.
@@ -256,6 +258,7 @@ impl fmt::Display for Violation {
                 formatter,
                 "descriptor_generation {got} is not the accepted descriptor's {accepted}"
             ),
+            Self::SeqZero => write!(formatter, "seq 0: the sequence starts at 1"),
             Self::Seq { got, previous } => {
                 write!(
                     formatter,
@@ -412,8 +415,8 @@ impl Sample {
 ///
 /// # Errors
 ///
-/// The first [`Violation`] found: another instance or generation, `seq` not
-/// above the previous one, `readings` below the previous one, `mono_ns` or
+/// The first [`Violation`] found: another instance or generation, `seq` 0
+/// or not above the previous one, `readings` below the previous one, `mono_ns` or
 /// `last_reading_mono_ns` later than `receipt_mono_ns` plus
 /// [`CLOCK_TOLERANCE_MS`].
 pub fn check_received(
@@ -434,6 +437,9 @@ pub fn check_received(
             accepted: accepted.descriptor_generation,
         });
     }
+    if sample.seq == 0 {
+        return Err(Violation::SeqZero);
+    }
     if let Some(previous) = previous {
         if sample.seq <= previous.seq {
             return Err(Violation::Seq {
@@ -449,9 +455,11 @@ pub fn check_received(
         }
     }
     let latest = receipt_mono_ns.saturating_add(CLOCK_TOLERANCE_MS * 1_000_000);
+    // The reading first: a decoded sample's reading is never after its
+    // publish time, so with `mono_ns` first this arm could never fire.
     for (field, value) in [
-        ("mono_ns", sample.mono_ns),
         ("last_reading_mono_ns", sample.report.last_reading_mono_ns),
+        ("mono_ns", sample.mono_ns),
     ] {
         if value > latest {
             return Err(Violation::Future {
@@ -467,8 +475,9 @@ pub fn check_received(
 /// Whether a sample that passed [`check_received`] is a proof of a live
 /// device: its `readings` and `last_reading_mono_ns` exceed those of the
 /// previous proof (`None`: none yet, both compared with zero), its newest
-/// reading is at most [`MAX_READING_AGE_MS`] old at receipt, and it is not
-/// simulated unless the receiver runs a simulated backend.
+/// reading is at most [`MAX_READING_AGE_MS`] old at receipt, it is not
+/// simulated unless the receiver runs a simulated backend, and its `seq` is
+/// not 0.
 #[must_use]
 pub fn is_proof(
     sample: &Sample,
@@ -480,7 +489,8 @@ pub fn is_proof(
     let (readings, last_reading) = previous_proof.map_or((0, 0), |proof| {
         (proof.report.readings, proof.report.last_reading_mono_ns)
     });
-    (simulated_backend || !report.simulated)
+    sample.seq != 0
+        && (simulated_backend || !report.simulated)
         && report.readings > readings
         && report.last_reading_mono_ns > last_reading
         && receipt_mono_ns.saturating_sub(report.last_reading_mono_ns)
@@ -719,6 +729,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_future_last_reading_is_refused_by_its_own_field() {
+        let mut sample = sample();
+        let receipt = 9_000 * MS;
+        sample.report.last_reading_mono_ns = receipt + CLOCK_TOLERANCE_MS * MS + 1;
+        assert!(sample.mono_ns >= sample.report.last_reading_mono_ns);
+        assert!(matches!(
+            check_received(&sample, None, accepted(), receipt),
+            Err(Violation::Future {
+                field: "last_reading_mono_ns",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_first_sample_with_seq_zero_is_neither_accepted_nor_a_proof() {
+        let mut zero = sample();
+        zero.seq = 0;
+        let receipt = 10_001 * MS;
+        assert_eq!(
+            check_received(&zero, None, accepted(), receipt),
+            Err(Violation::SeqZero)
+        );
+        assert!(!is_proof(&zero, None, receipt, false));
+        let mut one = zero;
+        one.seq = 1;
+        assert_eq!(check_received(&one, None, accepted(), receipt), Ok(()));
+        assert!(is_proof(&one, None, receipt, false));
     }
 
     #[test]

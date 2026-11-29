@@ -1,8 +1,9 @@
 //! The direct-link report channel (`end_effector_link.shm/1`) as the
 //! runtime publishes it, seen from a raw subscriber: the fixed 20 ms
 //! period whatever the state period (L-P1), the declaration epoch at a
-//! redeclare (L-R1), nothing published for a provider without reports, and
-//! the fields the runtime stamps.
+//! redeclare (L-R1), nothing published for a provider without reports, the
+//! service present from the start without one, and the fields the runtime
+//! stamps.
 
 use std::{
     sync::{
@@ -449,6 +450,54 @@ async fn no_report_and_an_invalid_report_publish_nothing() {
         got.len() >= 5,
         "{} reports once the report encodes",
         got.len()
+    );
+}
+
+/// Open the link topic only if it exists: unlike `ports::open_topic`, this
+/// never creates the service, so it shows who did.
+fn open_existing_link(
+    node: &iceoryx2::prelude::Node<link_contract::ports::Ipc>,
+) -> Option<
+    iceoryx2::service::port_factory::publish_subscribe::PortFactory<
+        link_contract::ports::Ipc,
+        link_contract::wire::Report,
+        (),
+    >,
+> {
+    let name =
+        iceoryx2::prelude::ServiceName::new(&link_contract::names::service_name(names().base()))
+            .unwrap();
+    node.service_builder(&name)
+        .publish_subscribe::<link_contract::wire::Report>()
+        .open()
+        .ok()
+}
+
+/// `<base>/link` exists from the provider's start, created by the runtime
+/// even when `link_report()` is `None` (rule 5): no subscriber has created it,
+/// and nothing is published on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_link_service_exists_from_the_start_without_a_report() {
+    let root = ShmRoot::scratch();
+    let node = root.node("open-only").unwrap();
+    assert!(
+        open_existing_link(&node).is_none(),
+        "the link service exists before any provider"
+    );
+    let provider = Arc::new(Linked::new(Arc::new(Device::default())));
+    provider.reporting.store(false, Ordering::SeqCst);
+    let _handle = serve(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        options(&root, Duration::from_millis(20)),
+    )
+    .await
+    .unwrap();
+    let link = open_existing_link(&node).expect("the provider created <base>/link");
+    let subscriber = link.subscriber_builder().create().unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        subscriber.receive().unwrap().is_none(),
+        "published while link_report() is None"
     );
 }
 
