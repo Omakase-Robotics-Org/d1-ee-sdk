@@ -345,28 +345,63 @@ async fn until(
     }
 }
 
+/// The longest silence [`link`] accepts between two reports, and at either
+/// end of a judged window: half the proof spacing, as for the period check.
+const MAX_REPORT_GAP_MS: u64 = link_contract::PROOF_SPACING_MS / 2;
+
+/// How many reports a window of `window_ns` must hold: half of one per
+/// report period, as for the period check.
+fn min_reports(window_ns: u64) -> u64 {
+    window_ns / (link_contract::LINK_PERIOD_MS * 1_000_000) / 2
+}
+
 /// The counter must not advance in reports published more than one report
 /// period after `from_mono_ns`, while the device does what `doing` names.
+/// The provider must keep publishing meanwhile: the window must hold at
+/// least [`min_reports`] reports with no silence over [`MAX_REPORT_GAP_MS`],
+/// its ends included, or an absent report would pass the check unjudged.
 async fn check_counter_holds(
     monitor: &LinkMonitor,
     doing: &str,
     from_mono_ns: u64,
 ) -> Result<(), String> {
     tokio::time::sleep(Duration::from_millis(link_contract::GRACE_MS + 100)).await;
+    let end = clock::monotonic_ns();
     let cutoff = from_mono_ns + link_contract::LINK_PERIOD_MS * 1_000_000;
-    let readings: Vec<u64> = monitor
+    let window: Vec<(u64, u64)> = monitor
         .received()
         .iter()
-        .filter(|received| received.sample.mono_ns > cutoff)
-        .map(|received| received.sample.report.readings)
+        .filter(|received| received.sample.mono_ns > cutoff && received.sample.mono_ns <= end)
+        .map(|received| (received.sample.mono_ns, received.sample.report.readings))
         .collect();
-    match readings.first() {
-        Some(first) if readings.iter().any(|value| value != first) => Err(format!(
+    let stamps = std::iter::once(cutoff)
+        .chain(window.iter().map(|&(mono_ns, _)| mono_ns))
+        .chain(std::iter::once(end))
+        .collect::<Vec<_>>();
+    let largest_gap = stamps
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]) / 1_000_000)
+        .max()
+        .unwrap_or(u64::MAX);
+    let wanted = min_reports(end - cutoff);
+    if (window.len() as u64) < wanted || largest_gap > MAX_REPORT_GAP_MS {
+        return Err(format!(
+            "{} link reports while the device {doing} ({} ms judged, at least {wanted} wanted), \
+             the largest gap {largest_gap} ms (at most {MAX_REPORT_GAP_MS} ms): the provider \
+             must keep publishing every {} ms whatever the device does",
+            window.len(),
+            (end - cutoff) / 1_000_000,
+            link_contract::LINK_PERIOD_MS
+        ));
+    }
+    let first = window[0].1;
+    match window.iter().find(|&&(_, readings)| readings != first) {
+        Some(_) => Err(format!(
             "readings advanced from {first} to {} while the device {doing}: the counter must \
              count only frames received from the device, each newer than the last",
-            readings.last().copied().unwrap_or(*first)
+            window[window.len() - 1].1
         )),
-        _ => Ok(()),
+        None => Ok(()),
     }
 }
 
@@ -376,7 +411,8 @@ async fn check_counter_holds(
 /// declares the same driver and model and no node id; while the device
 /// streams, reports come every period and proofs acquire the side; a frozen
 /// device and a device repeating its newest frame stop the counter within
-/// one period; once the device streams again, proofs resume. Only reports
+/// one period, while reports keep coming every period; once the device
+/// streams again, proofs resume. Only reports
 /// accepted after the call began are judged.
 ///
 /// # Errors
@@ -423,9 +459,7 @@ pub async fn link(
         .map(|pair| (pair[1] - pair[0]) / 1_000_000)
         .max()
         .unwrap_or(u64::MAX);
-    if (window.len() as u128) < expected_reports / 2
-        || largest_gap > link_contract::PROOF_SPACING_MS / 2
-    {
+    if (window.len() as u128) < expected_reports / 2 || largest_gap > MAX_REPORT_GAP_MS {
         return Err(format!(
             "{} reports in {RATE_WINDOW:?} (a report every {} ms makes {expected_reports}), the \
              largest gap {largest_gap} ms",

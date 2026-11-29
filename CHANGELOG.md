@@ -56,7 +56,9 @@ versions follow `0.x` SemVer (README, "Versions").
   `conformance::link` with `LinkIdentity::from_manifest`, `LinkExpectation`
   and `LinkDevice`: a direct-link provider's checks over a mock of its
   device (identity equal to the manifest's, five proofs while streaming,
-  the counter held while the device is frozen or repeats a frame).
+  the counter held while the device is frozen or repeats a frame, with
+  reports still coming every period; a provider that publishes too few
+  reports in either phase fails).
 - `d1-ee-test-provider --link <transport>`: no node id and simulated link
   reports (`LINK_SIMULATED`, protocol `sim`); `TestProvider::set_link` and
   `TEST_PROVIDER_ID` (`TestRecord` keeps the public fields of 0.3.1).

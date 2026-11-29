@@ -1,7 +1,8 @@
 //! The direct-link conformance run (`conformance::link`) against providers
 //! served in process over a mock device: one that counts only newer device
 //! frames conforms; one that counts on a timer, counts repeated frames,
-//! reports another identity, or declares a node id is refused.
+//! reports another identity, declares a node id, or does not keep publishing
+//! while the device is frozen or repeating is refused.
 
 use std::{
     sync::{
@@ -49,33 +50,70 @@ const STREAM: u8 = 0;
 const FREEZE: u8 = 1;
 const REPEAT: u8 = 2;
 
+/// The mock device's mode and the time it was entered, shared by the device
+/// and the provider serving it.
+struct Mode {
+    mode: AtomicU8,
+    since_ns: AtomicU64,
+}
+
+impl Mode {
+    fn set(&self, mode: u8) {
+        self.since_ns.store(clock::monotonic_ns(), Ordering::SeqCst);
+        self.mode.store(mode, Ordering::SeqCst);
+    }
+}
+
 /// A device that sends a frame every 5 ms while streaming (each with the
 /// next device sequence), nothing while frozen, and its newest frame again
 /// while repeating.
 struct MockDevice {
-    mode: AtomicU8,
+    mode: Arc<Mode>,
 }
 
 impl LinkDevice for MockDevice {
     fn stream(&self) {
-        self.mode.store(STREAM, Ordering::SeqCst);
+        self.mode.set(STREAM);
     }
     fn freeze(&self) {
-        self.mode.store(FREEZE, Ordering::SeqCst);
+        self.mode.set(FREEZE);
     }
     fn repeat(&self) {
-        self.mode.store(REPEAT, Ordering::SeqCst);
+        self.mode.set(REPEAT);
     }
+}
+
+/// When the provider returns a report from `link_report()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Publishing {
+    /// Every call (the rule).
+    Always,
+    /// Never.
+    Never,
+    /// Only while the device streams.
+    WhileStreaming,
+    /// While the device streams, and while it is frozen or repeating only
+    /// outside a 150 ms hole starting 100 ms after the mode was entered.
+    WithAHole,
+    /// While the device streams, and while it is frozen or repeating only
+    /// for the first 250 ms after the mode was entered.
+    StopsMidPhase,
+    /// While the device streams, and while it is frozen or repeating on
+    /// every fourth call only (every 80 ms).
+    Sparse,
 }
 
 struct Hand {
     counting: Counting,
+    publishing: Publishing,
+    mode: Arc<Mode>,
     report: LinkReport,
     node_id: Option<u16>,
     last_seq: AtomicU64,
     readings: AtomicU64,
     last_ns: AtomicU64,
     started: AtomicBool,
+    calls: AtomicU64,
 }
 
 impl Hand {
@@ -83,6 +121,11 @@ impl Hand {
         let identity = identity();
         Self {
             counting,
+            publishing: Publishing::Always,
+            mode: Arc::new(Mode {
+                mode: AtomicU8::new(FREEZE),
+                since_ns: AtomicU64::new(0),
+            }),
             report: LinkReport {
                 transport: identity.transport,
                 protocol: "rs485".to_owned(),
@@ -99,6 +142,33 @@ impl Hand {
             readings: AtomicU64::new(0),
             last_ns: AtomicU64::new(0),
             started: AtomicBool::new(false),
+            calls: AtomicU64::new(0),
+        }
+    }
+
+    fn publishing(counting: Counting, publishing: Publishing) -> Self {
+        Self {
+            publishing,
+            ..Self::new(counting)
+        }
+    }
+
+    /// Milliseconds since the device entered its mode.
+    fn mode_ms(&self) -> u64 {
+        clock::monotonic_ns().saturating_sub(self.mode.since_ns.load(Ordering::SeqCst)) / 1_000_000
+    }
+
+    fn publishes_now(&self) -> bool {
+        let streaming = self.mode.mode.load(Ordering::SeqCst) == STREAM;
+        match self.publishing {
+            Publishing::Always => true,
+            Publishing::Never => false,
+            Publishing::WhileStreaming => streaming,
+            Publishing::WithAHole => streaming || !(100..250).contains(&self.mode_ms()),
+            Publishing::StopsMidPhase => streaming || self.mode_ms() < 250,
+            Publishing::Sparse => {
+                streaming || self.calls.fetch_add(1, Ordering::SeqCst).is_multiple_of(4)
+            }
         }
     }
 
@@ -138,6 +208,9 @@ impl Provider for Hand {
         Ok(())
     }
     fn link_report(&self) -> Option<LinkReport> {
+        if !self.publishes_now() {
+            return None;
+        }
         if self.counting == Counting::Timer && self.started.load(Ordering::SeqCst) {
             self.last_ns.store(clock::monotonic_ns(), Ordering::SeqCst);
             self.readings.fetch_add(1, Ordering::SeqCst);
@@ -165,7 +238,7 @@ async fn rig(hand: Hand) -> Rig {
     let hand = Arc::new(hand);
     hand.started.store(true, Ordering::SeqCst);
     let device = Arc::new(MockDevice {
-        mode: AtomicU8::new(FREEZE),
+        mode: Arc::clone(&hand.mode),
     });
     let feed = {
         let device = Arc::clone(&device);
@@ -175,7 +248,7 @@ async fn rig(hand: Hand) -> Rig {
             let mut interval = tokio::time::interval(Duration::from_millis(5));
             loop {
                 interval.tick().await;
-                match device.mode.load(Ordering::SeqCst) {
+                match device.mode.mode.load(Ordering::SeqCst) {
                     STREAM => {
                         seq += 1;
                         hand.frame(seq);
@@ -269,6 +342,85 @@ async fn a_provider_counting_repeated_device_frames_is_refused() {
         .await
         .expect_err("a counter that advances on a repeated frame");
     assert!(refusal.contains("repeat"), "{refusal}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_publishes_no_report_is_refused() {
+    let rig = rig(Hand::publishing(Counting::NewerFrames, Publishing::Never)).await;
+    let refusal = conformance::link(&rig.monitor, &expect(false), rig.device.as_ref())
+        .await
+        .expect_err("a provider that publishes nothing");
+    assert!(refusal.contains("no link report"), "{refusal}");
+}
+
+/// The hold checks judge the reports published while the device is frozen
+/// or repeating; a provider that publishes none then gives them nothing to
+/// judge and must not pass them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_stops_publishing_when_the_device_freezes_is_refused() {
+    let rig = rig(Hand::publishing(
+        Counting::NewerFrames,
+        Publishing::WhileStreaming,
+    ))
+    .await;
+    let refusal = conformance::link(&rig.monitor, &expect(false), rig.device.as_ref())
+        .await
+        .expect_err("a provider silent while the device is frozen");
+    assert!(
+        refusal.contains("link reports while the device was frozen"),
+        "{refusal}"
+    );
+}
+
+/// A provider that stops publishing 250 ms after the device froze leaves
+/// enough reports before that for the count, but none for the last 150 ms
+/// of the phase.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_stops_publishing_during_a_hold_phase_is_refused() {
+    let rig = rig(Hand::publishing(
+        Counting::NewerFrames,
+        Publishing::StopsMidPhase,
+    ))
+    .await;
+    let refusal = conformance::link(&rig.monitor, &expect(false), rig.device.as_ref())
+        .await
+        .expect_err("a provider that stops publishing while the device is frozen");
+    assert!(
+        refusal.contains("link reports while the device was frozen"),
+        "{refusal}"
+    );
+}
+
+/// A 150 ms hole in the reports while the device is frozen leaves enough
+/// reports for the count but breaks the continuity of the phase.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_pauses_publishing_inside_a_hold_phase_is_refused() {
+    let rig = rig(Hand::publishing(
+        Counting::NewerFrames,
+        Publishing::WithAHole,
+    ))
+    .await;
+    let refusal = conformance::link(&rig.monitor, &expect(false), rig.device.as_ref())
+        .await
+        .expect_err("a provider that pauses while the device is frozen");
+    assert!(
+        refusal.contains("link reports while the device was frozen"),
+        "{refusal}"
+    );
+}
+
+/// Reports every 80 ms while the device is frozen keep every gap under
+/// 100 ms but are fewer than half of one per period.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_publishes_too_rarely_inside_a_hold_phase_is_refused() {
+    let rig = rig(Hand::publishing(Counting::NewerFrames, Publishing::Sparse)).await;
+    let refusal = conformance::link(&rig.monitor, &expect(false), rig.device.as_ref())
+        .await
+        .expect_err("a provider that publishes every 80 ms while the device is frozen");
+    assert!(
+        refusal.contains("link reports while the device was frozen"),
+        "{refusal}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
