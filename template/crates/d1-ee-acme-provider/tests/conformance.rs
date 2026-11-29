@@ -7,6 +7,10 @@
 //! `target/conformance/descriptor-a.json`, the file
 //! `d1fw-ee-manifest check manifest.json --descriptor` reads in CI.
 
+// Linux only: d1-ee-sdk's shared-memory transport opens its segments
+// under /dev/shm.
+#![cfg(target_os = "linux")]
+
 use std::{path::Path, process::Command};
 
 use d1_ee_acme_provider::{DRIVER, GUARD_MODEL, MODEL};
