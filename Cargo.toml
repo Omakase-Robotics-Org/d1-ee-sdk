@@ -42,6 +42,7 @@ semver = "1"
 # --- this repository ---
 d1fw-canfd = { path = "crates/d1fw-canfd" }
 d1fw-ee-shm-contract = { path = "crates/d1fw-ee-shm-contract" }
+d1fw-ee-link-contract = { path = "crates/d1fw-ee-link-contract" }
 d1fw-arm-shm-contract = { path = "crates/d1fw-arm-shm-contract" }
 d1-arm-loopbench = { path = "crates/d1-arm-loopbench" }
 d1fw-ee-provider = { path = "crates/d1fw-ee-provider" }

@@ -35,6 +35,15 @@
 //! channel delivers, and sends frames labelled with what they do to the
 //! device ([`TxKind`]), which the relay gates on.
 //!
+//! A provider whose device sits on a bus of the robot's computer instead (a
+//! **direct link**: CAN, CAN FD, a USB serial adapter, Ethernet) returns a
+//! [`LinkReport`] from [`Provider::link_report`]: the bus it opened, its
+//! identity, and a counter of the frames the device sent. The runtime
+//! publishes it every 20 ms on the sibling contract
+//! `end_effector_link.shm/1` ([`link_contract`]), stamped with the
+//! declaration epoch it was produced in, and the daemon takes the side as
+//! present only while that counter advances.
+//!
 //! A provider that takes the grip-force convention
 //! (`spec/end_effector.shm/1.md` §9) lists [`FORCE_PERCENT`] in its
 //! descriptor's `set_extra`, reads the value with [`force_percent`], maps it
@@ -49,6 +58,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+pub use d1fw_ee_link_contract::{
+    self as link_contract,
+    model::{LinkReport, Transport},
+};
 pub use d1fw_ee_shm_contract::{
     self as contract, CONTRACT, FORCE_PERCENT, FORCE_PERCENT_MAX, FORCE_PERCENT_MIN, GRIP_FORCE,
     SCHEMA_VERSION,
@@ -85,7 +98,7 @@ pub use grip_force::{
 pub use runtime::{ProviderHandle, ServeOptions, serve, serve_with};
 #[cfg(any(test, feature = "test-support"))]
 pub use test_provider::{
-    TEST_DETAIL_SCHEMA, TEST_GUARD_MODEL, TEST_TOOL, TestProvider, TestRecord,
+    TEST_DETAIL_SCHEMA, TEST_GUARD_MODEL, TEST_PROVIDER_ID, TEST_TOOL, TestProvider, TestRecord,
 };
 pub use tool::tool_from_config;
 
@@ -163,6 +176,17 @@ pub trait Provider: Send + Sync + 'static {
     /// owns the ports, so it must return at once.
     fn daemon_presence(&self, present: bool) {
         let _ = present;
+    }
+
+    /// The link report of a direct-link provider: the bus it opened, its
+    /// identity, and the device-derived counter with the receipt time of
+    /// its newest frame (`spec/end_effector_link.shm/1.md` §4 rule 1).
+    /// Called every [`link_contract::LINK_PERIOD_MS`] whatever the state
+    /// period, from a tokio task; it must return at once. `None` publishes
+    /// nothing for that period, which is what a provider on the flange link
+    /// does; the default.
+    fn link_report(&self) -> Option<LinkReport> {
+        None
     }
 }
 

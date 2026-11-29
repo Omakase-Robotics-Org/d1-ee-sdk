@@ -11,7 +11,8 @@ use tokio::sync::watch;
 
 use crate::{
     Capabilities, Descriptor, Detail, ErrorKind, FaultClear, ForceSensing, GripPreset, Joint,
-    JointUnit, Provider, ProviderError, Register, Registers, SetCommand, State, Tick, Tool,
+    JointUnit, LinkReport, Provider, ProviderError, Register, Registers, SetCommand, State, Tick,
+    Tool, Transport,
 };
 
 /// The detail schema id [`TestProvider`] declares; no consumer decodes it.
@@ -31,6 +32,9 @@ pub const TEST_TOOL: Tool = Tool {
 /// The guard envelope id [`TestProvider::gripper_descriptor`] declares; no
 /// guard knows it.
 pub const TEST_GUARD_MODEL: &str = "test/one-joint";
+
+/// The provider id [`TestProvider`]'s link reports carry.
+pub const TEST_PROVIDER_ID: &str = "omakase.test-provider";
 
 /// The jaw's open end, radians.
 const OPEN_RAD: f64 = 1.0;
@@ -63,6 +67,10 @@ pub struct TestRecord {
     stops_fail: AtomicBool,
     /// Set by [`TestProvider::set_print_calls`].
     print_calls: AtomicBool,
+    /// Set by [`TestProvider::set_link`].
+    link: Mutex<Option<Transport>>,
+    /// The simulated device frames counted into the link reports.
+    link_readings: AtomicU64,
 }
 
 impl TestRecord {
@@ -160,6 +168,13 @@ impl TestProvider {
     /// `daemon-presence true|false`.
     pub fn set_print_calls(&self, print: bool) {
         self.record.print_calls.store(print, Ordering::Relaxed);
+    }
+
+    /// While `transport` is given, the provider publishes simulated link
+    /// reports (`end_effector_link.shm/1`) naming it: `LINK_SIMULATED` set,
+    /// protocol `sim`, the counter advancing by one per report.
+    pub fn set_link(&self, transport: Option<Transport>) {
+        *self.record.link.lock().expect("lock") = transport;
     }
 
     fn print(&self, line: impl FnOnce() -> String) {
@@ -289,5 +304,22 @@ impl Provider for TestProvider {
     fn daemon_presence(&self, present: bool) {
         self.print(|| format!("daemon-presence {present}"));
         self.record.presence.lock().expect("lock").push(present);
+    }
+
+    fn link_report(&self) -> Option<LinkReport> {
+        let transport = (*self.record.link.lock().expect("lock"))?;
+        // A simulated source: one frame per report.
+        let readings = self.record.link_readings.fetch_add(1, Ordering::Relaxed) + 1;
+        Some(LinkReport {
+            transport,
+            protocol: d1fw_ee_link_contract::SIM_PROTOCOL.to_owned(),
+            provider: TEST_PROVIDER_ID.to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            driver: self.descriptor.driver.clone(),
+            model: self.descriptor.model.clone(),
+            readings,
+            last_reading_mono_ns: d1fw_ee_shm_contract::clock::monotonic_ns(),
+            simulated: true,
+        })
     }
 }

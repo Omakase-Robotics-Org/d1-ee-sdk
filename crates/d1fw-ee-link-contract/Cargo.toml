@@ -1,0 +1,22 @@
+[package]
+name = "d1fw-ee-link-contract"
+description = "D1 firmware: the end_effector_link.shm/1 contract — the direct-link report a provider that reaches its device over a bus of the robot's computer publishes beside end_effector.shm/1: the message layout, its strict decode and the daemon's proof rule"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# No other crate of this repository: d1-firmwared takes this crate at the
+# release that introduced it while its end_effector.shm/1 crates stay pinned
+# to an older one.
+[dependencies]
+iceoryx2.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
