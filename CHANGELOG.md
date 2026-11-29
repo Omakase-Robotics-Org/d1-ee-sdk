@@ -69,12 +69,15 @@ versions follow `0.x` SemVer (README, "Versions").
   The hand conformance run expects of a restarted hand exactly one `stop`
   call (counted by the call trace, as a hand's idempotent stop sends no
   frame for a repeated call), exactly one stop frame, and no motion before
-  that stop; before, it expected no stop frame. A provider process that
-  writes no call trace (one not served by this SDK's `HandProvider`) is
-  checked by its frames alone, as before: at most one stop frame and no
-  motion frame after the restart, with a warning that the stale-stop check
-  was skipped. `harness::conformance_checked` answers which check applied
-  (`RestartCheck`). The run now waits for the frames it checks for to be
+  that stop, and no `stop` call after the first motion; before, it
+  expected no stop frame. A provider process that writes no call trace (one
+  not served by this SDK's `HandProvider`) still passes when its frames hold,
+  as before (at most one stop frame and no motion frame after the restart),
+  but the stale-stop claim is then not proven: the run prints `UNPROVEN` to
+  standard error. `harness::conformance_checked` answers
+  `RestartCheck::Proven` or `RestartCheck::Unproven`; a caller that requires
+  the proof asserts `RestartCheck::is_proven`. `harness::conformance` keeps
+  its signature. The run now waits for the frames it checks for to be
   relayed instead of reading them at once.
 
 ## [0.3.1] - 2026-11-15

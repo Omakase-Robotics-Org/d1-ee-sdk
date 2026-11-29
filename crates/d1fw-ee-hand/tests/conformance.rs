@@ -5,7 +5,8 @@
 //! the provider's command line (it carries `--prefix`), it is that process.
 //! Run twice: as is (the call trace is written, the strict restart check
 //! applies), and behind a wrapper that removes the trace variable (a
-//! provider without the trace, checked by its frames alone).
+//! provider without the trace: it passes by its frames alone, and the run
+//! answers that the stale-stop claim is not proven).
 
 use std::process::ExitCode;
 
@@ -136,10 +137,12 @@ fn main() -> ExitCode {
         SimBus::new(|_| Vec::new()),
         &expected,
     ));
-    assert_eq!(check, RestartCheck::CallTrace);
+    assert_eq!(check, RestartCheck::Proven);
+    assert!(check.is_proven());
     println!("test the_hand_main_conforms_by_its_call_trace ... ok");
 
-    // A provider without the trace still conforms, by its frames alone.
+    // A provider without the trace still passes, by its frames alone, but
+    // the stale-stop claim is reported as not proven.
     let wrapper = untraced_wrapper(&binary);
     let check = runtime.block_on(harness::conformance_checked(
         &wrapper,
@@ -147,7 +150,8 @@ fn main() -> ExitCode {
         &expected,
     ));
     let _ = std::fs::remove_file(&wrapper);
-    assert_eq!(check, RestartCheck::FramesOnly);
-    println!("test an_untraced_provider_conforms_by_its_frames ... ok");
+    assert_eq!(check, RestartCheck::Unproven);
+    assert!(!check.is_proven());
+    println!("test an_untraced_provider_passes_with_the_stale_stop_claim_unproven ... ok");
     ExitCode::SUCCESS
 }
