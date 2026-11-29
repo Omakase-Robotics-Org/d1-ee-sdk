@@ -309,10 +309,14 @@ impl Drop for CallTraceFile {
 /// stop frame, is the one stop the runtime makes before its first motion),
 /// and SIGTERM ends it with status 0. The calls are counted from the
 /// provider's call trace, which the run turns on in the process's
-/// environment; a provider that writes none (one not served by this SDK's
-/// `HandProvider`) is checked by its frames alone, as before the trace: at
-/// most one stop frame and no motion frame after the restart. The run then
-/// prints a warning that the stale-stop check was skipped.
+/// environment: exactly one `stop` call before the first motion call and
+/// none after it. A provider that writes none (one not served by this SDK's
+/// `HandProvider`) still passes when its frames hold, as before the trace (at
+/// most one stop frame and no motion frame after the restart), but the
+/// stale-stop claim is then not proven: the run prints `UNPROVEN` to
+/// standard error, and [`conformance_checked`] answers
+/// [`RestartCheck::Unproven`]. A caller that requires the proof asserts
+/// [`RestartCheck::is_proven`].
 ///
 /// # Panics
 ///
@@ -322,21 +326,62 @@ pub async fn conformance<B: CanFdBus + Clone + 'static>(
     device: B,
     expected: &Expected,
 ) {
-    conformance_checked(binary, device, expected).await;
+    match conformance_checked(binary, device, expected).await {
+        RestartCheck::Proven => {
+            eprintln!("conformance: restart stale-stop claim: proven by the call trace");
+        }
+        RestartCheck::Unproven => {
+            eprintln!("conformance: restart stale-stop claim: UNPROVEN (no call trace)");
+        }
+    }
 }
 
-/// How [`conformance_checked`] checked the restarted provider's stops.
+/// Whether [`conformance_checked`] proved that a restarted provider does not
+/// act on the stop the daemon raised while it was away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
 pub enum RestartCheck {
-    /// By the provider's call trace: exactly one `stop` call and one stop
+    /// Proven by the provider's call trace: exactly one `stop` call (the
+    /// start stop) before the first motion call, none after it, one stop
     /// frame, and no motion before them.
-    CallTrace,
-    /// The provider wrote no call trace: by its frames alone (at most one
-    /// stop frame, no motion frame); the stale-stop check was skipped.
-    FramesOnly,
+    Proven,
+    /// Not proven: the provider wrote no call trace. Its frames held (at most
+    /// one stop frame, no motion frame after the restart), but a provider
+    /// whose idempotent stop sends no frame for a repeated call passes that
+    /// check while acting on the old stop as well.
+    Unproven,
 }
 
-/// [`conformance`], answering how the restart was checked.
+impl RestartCheck {
+    /// Whether the stale-stop claim was proven.
+    #[must_use]
+    pub fn is_proven(self) -> bool {
+        self == Self::Proven
+    }
+}
+
+/// Why `calls`, a restarted provider's traced calls up to and after its
+/// first motion, break the restart rule: exactly one `stop` call, before the
+/// first motion call, and no `stop` call after it (one would be the daemon's
+/// old stop acted on late). `None` when they hold.
+fn restart_calls_violation(calls: &[String]) -> Option<String> {
+    let Some(first_motion) = calls.iter().position(|call| call != "stop-call") else {
+        return Some(format!("no motion call reached the provider: {calls:?}"));
+    };
+    if first_motion != 1 {
+        return Some(format!(
+            "{first_motion} stop calls before the first motion, not one (the start stop): {calls:?}"
+        ));
+    }
+    if calls[first_motion..].iter().any(|call| call == "stop-call") {
+        return Some(format!(
+            "a stop call after the first motion, with no stop raised since the restart: {calls:?}"
+        ));
+    }
+    None
+}
+
+/// [`conformance`], answering whether the stale-stop claim was proven.
 ///
 /// # Panics
 ///
@@ -434,13 +479,13 @@ pub async fn conformance_checked<B: CanFdBus + Clone + 'static>(
     host.until_available(wait).await;
     let check = if traced {
         restart_strict(&host, &recorder, &restart_trace, wait).await;
-        RestartCheck::CallTrace
+        RestartCheck::Proven
     } else {
         eprintln!(
-            "warning: conformance: the provider process wrote no call trace \
-             ({}), so the check that a restarted provider does not act on the \
-             daemon's old stop was skipped; checked by frames only: at most \
-             one stop frame and no motion frame after the restart",
+            "warning: conformance: UNPROVEN: the provider process wrote no call \
+             trace ({}), so it is not proven that a restarted provider does not \
+             act on the daemon's old stop; checked by frames only: at most one \
+             stop frame and no motion frame after the restart",
             crate::provider::CALL_TRACE
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -457,7 +502,7 @@ pub async fn conformance_checked<B: CanFdBus + Clone + 'static>(
         host.set(&set(1.0, None))
             .await
             .expect("the restarted provider drives the hand");
-        RestartCheck::FramesOnly
+        RestartCheck::Unproven
     };
 
     let status = process.terminate();
@@ -499,16 +544,11 @@ async fn restart_strict<B: CanFdBus>(
     host.set(&set(1.0, None))
         .await
         .expect("the restarted provider drives the hand");
-    let calls = restart_trace.calls();
-    let first_motion = calls
-        .iter()
-        .position(|call| call != "stop-call")
-        .unwrap_or_else(|| panic!("the set reached the provider: {calls:?}"));
-    assert_eq!(
-        calls[..first_motion],
-        ["stop-call".to_owned()],
-        "the restarted provider's calls before its first motion: {calls:?}"
-    );
+    // A stop from the old request that arrives late lands after the motion.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    if let Some(violation) = restart_calls_violation(&restart_trace.calls()) {
+        panic!("the restarted provider acted on more than its start stop: {violation}");
+    }
 }
 
 /// The kinds of the frames `recorder` records until one is `kind`: the
@@ -548,5 +588,42 @@ async fn live_state(host: &Host, wait: Duration) -> d1fw_ee_provider::State {
             "timed out waiting for a live state"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restart_calls_violation;
+
+    fn calls(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn one_start_stop_then_motion_holds() {
+        assert_eq!(
+            restart_calls_violation(&calls(&["stop-call", "set-call", "joints-call"])),
+            None
+        );
+    }
+
+    #[test]
+    fn a_second_stop_before_the_first_motion_is_a_violation() {
+        assert!(restart_calls_violation(&calls(&["stop-call", "stop-call", "set-call"])).is_some());
+    }
+
+    #[test]
+    fn a_stop_after_the_first_motion_is_a_violation() {
+        assert!(restart_calls_violation(&calls(&["stop-call", "set-call", "stop-call"])).is_some());
+    }
+
+    #[test]
+    fn motion_before_the_start_stop_is_a_violation() {
+        assert!(restart_calls_violation(&calls(&["set-call", "stop-call"])).is_some());
+    }
+
+    #[test]
+    fn no_motion_is_a_violation() {
+        assert!(restart_calls_violation(&calls(&["stop-call"])).is_some());
     }
 }
