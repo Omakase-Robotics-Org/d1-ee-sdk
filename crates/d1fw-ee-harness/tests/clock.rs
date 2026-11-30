@@ -14,8 +14,8 @@ use std::{
 use d1fw_canfd::{CanFdBus, CanFdError, CanFdFrame};
 use d1fw_ee_harness::{Host, HostSettings, Recorder};
 use d1fw_ee_provider::{
-    FlangeBus, FlangeError, FlangeNames, FlangeOptions, Frame, ServeOptions, ShmRoot,
-    TestProvider, TxKind,
+    FlangeBus, FlangeError, FlangeNames, FlangeOptions, Frame, ServeOptions, ShmRoot, TestProvider,
+    TxKind,
     contract::{
         clock::{Clock, ManualClock},
         flange,
