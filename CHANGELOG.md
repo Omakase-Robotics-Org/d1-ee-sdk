@@ -8,6 +8,17 @@ versions follow `0.x` SemVer (README, "Versions").
 
 ### Added
 
+- An injected clock for tests: `contract::clock::Clock` (`Clock::real()`,
+  `CLOCK_MONOTONIC`, is the default) and `ManualClock`, a clock that moves
+  only when a test sets or advances it. `HostSettings::clock`,
+  `FlangeOptions::clock` and `ServeOptions::clock` stamp `mono_ns` with it
+  and judge on it the relay's tx age limit and heartbeat window, the flange
+  channel's `send` / `flush` / `wait_admitted` waits and status freshness,
+  the host's provider-heartbeat and state windows, a command's start
+  deadline and a joint sample's age; `d1fw-ee-hand`'s harness gains
+  `host_with_clock` and `provide_with_clock`. Waits still sleep in real
+  time, and the tx rate ceiling stays on the real clock. `header_at` builds
+  a header with a given stamp. With the default clock nothing changes.
 - `d1fw-ee-model-id` and `python/d1_ee_model_id.py`: the end-effector model
   id, the descriptor's `model`, is `<maker>/<model>` with each segment
   `[a-z0-9][a-z0-9-]*` and at most 64 bytes in all (`robotera/xhand1-lite`,

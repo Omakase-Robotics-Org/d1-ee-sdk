@@ -23,7 +23,8 @@ use d1fw_ee_harness::{
 };
 use d1fw_ee_provider::{
     FlangeBus, FlangeNames, FlangeOptions, GripPreset, ProviderHandle, ServeOptions, ServiceNames,
-    ShmRoot, contract::clock::wall_clock_us,
+    ShmRoot,
+    contract::clock::{Clock, wall_clock_us},
 };
 use serde_json::Value;
 
@@ -53,7 +54,16 @@ const SETTLE: Duration = Duration::from_millis(200);
 /// ceiling, on the side's default service names.
 #[must_use]
 pub fn host(root: &ShmRoot, channel: Arc<dyn CanFdBus>) -> Host {
-    Host::start_with_flange_channel(HostSettings::new("a", root.clone()), channel)
+    host_with_clock(root, channel, Clock::real())
+}
+
+/// [`host`] judging its windows on `clock` (see `HostSettings::clock`);
+/// give [`provide_with_clock`] the same clock.
+#[must_use]
+pub fn host_with_clock(root: &ShmRoot, channel: Arc<dyn CanFdBus>, clock: Clock) -> Host {
+    let mut settings = HostSettings::new("a", root.clone());
+    settings.clock = clock;
+    Host::start_with_flange_channel(settings, channel)
 }
 
 /// A hand provider served in this process the way the provider binary
@@ -72,6 +82,23 @@ pub async fn provide<D: HandDevice>(
     side: Side,
     poll: bool,
 ) -> (ProviderHandle, Arc<FlangeBus>) {
+    provide_with_clock(device, root, side, poll, Clock::real()).await
+}
+
+/// [`provide`] with the provider's flange channel and services judging
+/// their windows on `clock` (`FlangeOptions::clock`, `ServeOptions::clock`);
+/// give [`host_with_clock`] the same clock.
+///
+/// # Panics
+///
+/// As [`provide`].
+pub async fn provide_with_clock<D: HandDevice>(
+    device: D,
+    root: &ShmRoot,
+    side: Side,
+    poll: bool,
+    clock: Clock,
+) -> (ProviderHandle, Arc<FlangeBus>) {
     let mut options = FlangeOptions::new(
         root.clone(),
         FlangeNames::new(&d1fw_ee_provider::contract::flange::default_base(
@@ -80,6 +107,7 @@ pub async fn provide<D: HandDevice>(
         .expect("a valid base"),
     );
     options.node_name = format!("hand-flange-{}", side.as_str());
+    options.clock = clock.clone();
     let flange = Arc::new(FlangeBus::open(options).expect("open the flange channel"));
     let waiting = Arc::clone(&flange);
     tokio::task::spawn_blocking(move || waiting.wait_admitted(Duration::from_secs(5)))
@@ -118,6 +146,7 @@ pub async fn provide<D: HandDevice>(
             .expect("a valid base"),
     );
     options.node_name = format!("hand-{}", side.as_str());
+    options.clock = clock;
     let handle = d1fw_ee_provider::serve(Arc::new(provider), options)
         .await
         .expect("serve the hand");
