@@ -1,7 +1,9 @@
 # d1fw-ee-manifest
 
 The provider manifest `omakase-ee-provider/1`, which describes one release
-of an end-effector provider to the robot that runs it:
+of an end-effector provider to the robot that runs it, and the end-effector
+profile `omakase.ee_profile.v1`, which describes one model it drives
+(`profile`, below):
 
 - `SCHEMA_JSON`: the JSON Schema (draft 2020-12) committed as
   `schema/omakase-ee-provider-1.schema.json`;
@@ -30,11 +32,32 @@ of an end-effector provider to the robot that runs it:
   ```sh
   d1fw-ee-manifest check manifest.json [--descriptor descriptor.json]
   d1fw-ee-manifest schema
+  d1fw-ee-manifest profile check ee-profile.json [--descriptor descriptor.json] [--manifest manifest.json]
+  d1fw-ee-manifest profile schema
   ```
 
   `check` exits 0 for a valid manifest (and an agreeing descriptor), 1 for
   an invalid one or a disagreeing descriptor, 2 for a file it cannot read;
   a reader warning is printed and leaves the status as it is.
+
+`profile` (`src/profile.rs`): `PROFILE_SCHEMA_JSON`, the JSON Schema
+committed as `schema/omakase.ee_profile.v1.schema.json`; `EeProfile`, the
+document as a Rust type, whose `parse` checks the schema and then the rules
+it cannot state (the model id grammar of `d1fw-ee-model-id` with no alias,
+distinct joint names, a `range` retarget with one row per joint in joint
+order and no channel twice in a row, a description mapping joints of the
+profile onto distinct URDF joints); `EeProfile::check_descriptor`, the
+profile against the descriptor the provider announces with its built-in
+configuration (the model, an alias resolved; the joints by name and order;
+the tool when the descriptor declares one; each retarget output inside the
+joint's limits); `EeProfile::check_manifest`, the profile against the
+provider's manifest (a listed model, its joint count, each `closes_toward`
+against the `open` and `closed` postures); `install_path`, where a package
+installs a model's profile under its prefix
+(`share/omakase/ee-profiles/<maker>/<model>.json`).
+`tests/fixtures/profile/accepted/` and `refused/` are the shared cases: a
+`refused/schema-*` document fails the JSON Schema alone, a `refused/rule-*`
+document only the rules.
 
 The crate needs no network and does not link the shared-memory transport:
 it runs on a developer's machine, in a release job and on a robot alike.

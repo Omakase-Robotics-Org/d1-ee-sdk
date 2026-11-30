@@ -21,6 +21,27 @@ versions follow `0.x` SemVer (README, "Versions").
   (`crates/d1fw-ee-model-id/tests/fixtures/`). Nothing checks a provider's
   model against the grammar yet: a descriptor or manifest with an id outside
   it is accepted as before.
+- The end-effector profile `omakase.ee_profile.v1`
+  (`schema/omakase.ee_profile.v1.schema.json`): per model, its display name
+  and purpose by language, its tool (in the descriptor's field names, with
+  the fields still unmeasured), its tip connector mode, each joint's role,
+  closing direction and speed limit, a `range` glove retarget (weighted
+  flexion channels scaled from an open to a closed value per joint, or a
+  held value) or `kit` (manipulation-kit holds the model's code), and the
+  manipulation-kit description module that draws it. A provider package
+  installs it at `share/omakase/ee-profiles/<maker>/<model>.json`.
+  `d1fw-ee-manifest profile check <profile> [--descriptor <d>] [--manifest
+  <m>]` checks the schema, the rules it cannot state, and the profile
+  against the provider's descriptor (model, joints in order, tool, retarget
+  outputs inside the limits) and manifest (listed model, joint count,
+  closing directions against the `open` and `closed` postures);
+  `d1fw-ee-manifest profile schema` prints the schema. The Rust API is
+  `d1fw_ee_manifest::profile` (`EeProfile`, `install_path`). Accepted and
+  refused profiles are under `crates/d1fw-ee-manifest/tests/fixtures/profile/`.
+  The composite action `.github/actions/ee-profile-check` is the CI step a
+  provider calls. The template ships `ee-profile.json`, installs it, and
+  `tools/check-template.sh` checks it. `DescriptorView` reads the
+  descriptor's `tool`.
 
 ## [0.3.1] - 2026-11-15
 

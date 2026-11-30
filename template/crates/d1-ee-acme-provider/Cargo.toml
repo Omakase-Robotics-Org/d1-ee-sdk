@@ -51,5 +51,6 @@ assets = [
     ["../../deploy/d1-ee-acme.toml.example", "opt/d1-ee-acme/share/", "644"],
     ["../../deploy/ee-provider.env.example", "opt/d1-ee-acme/share/", "644"],
     ["../../manifest.json", "opt/d1-ee-acme/share/", "644"],
+    ["../../ee-profile.json", "usr/share/omakase/ee-profiles/acme/g1.json", "644"],
     ["../../README.md", "usr/share/doc/d1-ee-acme/README.md", "644"],
 ]

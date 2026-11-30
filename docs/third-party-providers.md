@@ -180,6 +180,92 @@ cases of the id, the command, the configuration directory and file name, the
 posture names and the version ranges; d1-provisioning's tests hold its
 reader to the same files.
 
+## 4a. Write the profile
+
+Each model a provider drives has a profile, `omakase.ee_profile.v1`
+(`schema/omakase.ee_profile.v1.schema.json`): the facts of the model that
+its descriptor does not carry and that other software needs without asking
+the provider. The provider package ships it; d1-firmwared serves it; the
+teleoperation software, the setup software and the dataset tools read it
+from there instead of keeping a table of models.
+
+```json
+{
+  "schema": "omakase.ee_profile.v1",
+  "model": "acme/g1",
+  "display_name": { "en": "ACME G1", "ja": "ACME G1" },
+  "purpose": { "en": "Gripper" },
+  "tool": { "mass_kg": 0.5, "com_mm": [0, 0, 40], "tcp_xyz_mm": [0, 0, 120],
+            "unmeasured": ["com_mm", "tcp_xyz_mm"] },
+  "tip_connector": "can-fd",
+  "joints": [ { "name": "jaw", "role": "jaw", "closes_toward": "min", "max_speed_per_s": 2.0 } ],
+  "description": { "module": "acme/g1" }
+}
+```
+
+| field | required | what it holds |
+| --- | --- | --- |
+| `schema` | yes | `omakase.ee_profile.v1` |
+| `model` | yes | the model id `<maker>/<model>` (section 4), equal to the descriptor's `model` or the id its alias resolves to |
+| `display_name` | yes | the model as a person knows it, by language tag (`en` required; `ja`, `zh` and others optional), at most 120 characters each |
+| `purpose` | no | one line of what the model is for, by language tag |
+| `tool` | no | `mass_kg`, `com_mm`, `tcp_xyz_mm` (required in a tool), `tcp_rpy_deg` and `inertia` (absent: zeros), in the descriptor's field names and units; `unmeasured` lists the fields that are placeholders. Absent: no tool is known for the model |
+| `tip_connector` | no | `can-fd`: the mode the arm's tip connector must be in when the model is fitted on the flange bus. Absent: the model asks no mode |
+| `joints` | yes | one entry per descriptor joint, same names, same order: `role` (`jaw`, `<finger>.<motion>` with finger `thumb`, `index`, `middle`, `ring` or `pinky` and motion `flex`, `abduct` or `rotate`, or `other`; several joints may share a role), `closes_toward` (`min` or `max`: the limit of the joint's range the model's closed posture lies toward; absent for a joint closing does not move) and `max_speed_per_s` (the fastest the joint may be commanded, in its descriptor unit per second; absent: no limit stated) |
+| `retarget` | no | how a glove pose drives the joints. `{"kind": "range", "joints": [...]}`: one row per joint in joint order, either `{"joint", "sources": [{"channel", "weight"}], "open", "closed"}` (the weighted mean of the glove's flexion channels, each 0 open to 1 closed, clamped to 0..1 and scaled from `open` to `closed` in the joint's unit, then clamped to its limits) or `{"joint", "hold"}`. `{"kind": "kit"}`: manipulation-kit holds code for the model, found by its id |
+| `description` | no | what draws the model: `module`, a manipulation-kit description module id (`<maker>/<name>`); `joints`, descriptor joint → URDF joint taking its value unchanged (a joint left out is drawn by the module's own rules, such as a gripper's jaws). No mesh or URDF is ever in a profile |
+
+A package installs a model's profile at
+`/usr/share/omakase/ee-profiles/<maker>/<model>.json`, one file per model;
+a package that drives two models installs two. With cargo-deb:
+
+```toml
+assets = [
+    # ...
+    ["../../ee-profile.json", "usr/share/omakase/ee-profiles/acme/g1.json", "644"],
+]
+```
+
+d1-firmwared reads the file of the model a side's provider announced and
+returns it as `profile` in `GET /v1/end_effectors/{side}` (`null` when no
+provider has announced itself or no file is installed). The descriptor in
+shared memory is unchanged.
+
+Check the profile alone, against the descriptor your conformance run
+accepted, and against your manifest:
+
+```sh
+d1fw-ee-manifest profile check ee-profile.json \
+  --descriptor target/conformance/descriptor-a.json --manifest manifest.json
+```
+
+The check holds the profile to the schema and to the rules the schema cannot
+state (the model is in the grammar and not an alias, joint names are
+distinct, a `range` retarget has one row per joint in joint order and no
+channel twice in a row, `description.joints` names joints of the profile and
+distinct URDF joints); against the descriptor, to the same model, the same
+joints in the same order, a tool equal to the descriptor's when it declares
+one, and every retarget output inside the joint's limits; against the
+manifest, to a listed model with the same joint count and closing directions
+that agree with the `open` and `closed` postures. It exits 0, 1 (invalid or
+disagreeing) or 2 (a file it cannot read). `d1fw-ee-manifest profile schema`
+prints the schema.
+
+In CI, call the SDK's action with the commit you build the checker from:
+
+```yaml
+- uses: Omakase-Robotics-Org/d1-ee-sdk/.github/actions/ee-profile-check@<commit>
+  with:
+    sdk-rev: <commit>
+    descriptor: target/conformance/descriptor-a.json
+    manifest: manifest.json
+```
+
+`crates/d1fw-ee-manifest/tests/fixtures/profile/` holds accepted and
+refused profiles for readers in other languages: a `refused/schema-*` case
+is refused by the JSON Schema alone, a `refused/rule-*` case only by the
+rules above.
+
 ## 5. Install and apply on the robot
 
 ```sh

@@ -116,3 +116,69 @@ fn what_the_on_robot_reader_refuses_is_a_warning_with_exit_0() {
         "{err}"
     );
 }
+
+#[test]
+fn a_valid_profile_its_descriptor_and_its_manifest_pass() {
+    let profile = fixture("profile/accepted/xhand1-lite.json");
+    let (code, out, err) = run(&["profile", "check", &profile]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains(
+            "valid omakase.ee_profile.v1 robotera/xhand1-lite (6 joint(s)); installs at \
+             <prefix>/share/omakase/ee-profiles/robotera/xhand1-lite.json"
+        ),
+        "{out}"
+    );
+    let (code, out, err) = run(&[
+        "profile",
+        "check",
+        &profile,
+        "--descriptor",
+        &fixture("published/xhand1-lite.descriptor.json"),
+        "--manifest",
+        &fixture("published/d1-firmware.end-effector.robotera.xhandlite-0.2.0.json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("the descriptor agrees"), "{out}");
+    assert!(out.contains("the manifest agrees"), "{out}");
+}
+
+#[test]
+fn an_invalid_profile_exits_1_naming_each_problem() {
+    let (code, _, err) = run(&[
+        "profile",
+        "check",
+        &fixture("profile/refused/schema-unknown-role.json"),
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("/joints/0/role"), "{err}");
+}
+
+#[test]
+fn a_profile_its_descriptor_disagrees_with_exits_1() {
+    let (code, _, err) = run(&[
+        "profile",
+        "check",
+        &fixture("profile/accepted/ag-100-100.json"),
+        "--descriptor",
+        &fixture("published/xhand1-lite.descriptor.json"),
+    ]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("the descriptor disagrees with the profile"),
+        "{err}"
+    );
+    assert!(err.contains("/model:"), "{err}");
+}
+
+#[test]
+fn an_unreadable_profile_exits_2_and_the_schema_prints() {
+    let (code, _, _) = run(&["profile", "check", "/nonexistent/ee-profile.json"]);
+    assert_eq!(code, 2);
+    let (code, out, _) = run(&["profile", "schema"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("\"const\": \"omakase.ee_profile.v1\""),
+        "{out}"
+    );
+}

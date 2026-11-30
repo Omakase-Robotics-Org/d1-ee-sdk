@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:d1-ee-sdk:schema:omakase.ee_profile.v1",
+  "title": "omakase.ee_profile.v1: the facts of one end-effector model",
+  "description": "What one end-effector model is, beyond what its provider's descriptor announces: its display name, its tool, its tip connector mode, each joint's role, closing direction and speed limit, how a glove pose maps onto its joints, and which manipulation-kit description draws it. One document per model, shipped by the model's provider package at share/omakase/ee-profiles/<maker>/<model>.json and served by d1-firmwared as `profile` in GET /v1/end_effectors/{side}. Rules this schema cannot state (the model id grammar beyond its pattern, joint names and order against the descriptor, ranges against the descriptor's limits) are d1fw-ee-manifest's `profile check`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "model", "display_name", "joints"],
+  "properties": {
+    "schema": {
+      "const": "omakase.ee_profile.v1"
+    },
+    "model": {
+      "description": "The model id, <maker>/<model>, as the provider's descriptor announces it (d1fw-ee-model-id). An alias is not a model id here.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
+    },
+    "display_name": {
+      "description": "The model as a person knows it, by language tag; `en` is required.",
+      "$ref": "#/$defs/words",
+      "required": ["en"]
+    },
+    "purpose": {
+      "description": "One line of what the model is for (\"Gripper\"), by language tag.",
+      "$ref": "#/$defs/words"
+    },
+    "tool": {
+      "description": "The model's tool as registered on the arm, with the descriptor's field names and units. Absent: no tool is known for the model. When the provider's descriptor declares a tool, the two agree.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mass_kg", "com_mm", "tcp_xyz_mm"],
+      "properties": {
+        "mass_kg": { "type": "number", "exclusiveMinimum": 0 },
+        "com_mm": { "$ref": "#/$defs/xyz" },
+        "tcp_xyz_mm": { "$ref": "#/$defs/xyz" },
+        "tcp_rpy_deg": {
+          "description": "Roll, pitch, yaw (XYZ order); absent is zeros.",
+          "$ref": "#/$defs/xyz"
+        },
+        "inertia": {
+          "description": "About the centre of mass, kg m^2, Ixx Ixy Ixz Iyy Iyz Izz; absent is zeros.",
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 6,
+          "maxItems": 6
+        },
+        "unmeasured": {
+          "description": "The fields above whose values are placeholders until the tool is measured.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["mass_kg", "com_mm", "tcp_xyz_mm", "tcp_rpy_deg", "inertia"] }
+        }
+      }
+    },
+    "tip_connector": {
+      "description": "The mode the arm's tip connector must be in when the model is fitted on the flange bus. Absent: the model asks no mode.",
+      "enum": ["can-fd"]
+    },
+    "joints": {
+      "description": "One entry per descriptor joint, in descriptor order, with the same names.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "role"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 63 },
+          "role": {
+            "description": "What the joint moves: `jaw` (a gripper's stroke), `<finger>.<motion>` (finger thumb, index, middle, ring or pinky; motion flex, abduct or rotate; several joints may share one role), or `other`.",
+            "type": "string",
+            "pattern": "^(jaw|other|(thumb|index|middle|ring|pinky)\\.(flex|abduct|rotate))$"
+          },
+          "closes_toward": {
+            "description": "Which limit of the joint's descriptor range the model's closed posture lies toward. Absent: closing the model does not move the joint.",
+            "enum": ["min", "max"]
+          },
+          "max_speed_per_s": {
+            "description": "The fastest the joint may be commanded to move, in its descriptor unit (rad or fraction) per second. Absent: the profile states no limit.",
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      }
+    },
+    "retarget": {
+      "description": "How a glove pose drives the joints. `range`: per joint, a weighted mean of glove flexion channels (each 0 open to 1 closed), clamped to 0..1, scaled from `open` to `closed` (descriptor units) and clamped to the descriptor's limits, or a held value. `kit`: manipulation-kit holds code for this model, found by the model id. Absent: no retarget is declared.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "joints"],
+          "properties": {
+            "kind": { "const": "range" },
+            "joints": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["joint", "sources", "open", "closed"],
+                    "properties": {
+                      "joint": { "type": "string", "minLength": 1, "maxLength": 63 },
+                      "sources": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["channel", "weight"],
+                          "properties": {
+                            "channel": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 63 },
+                            "weight": { "type": "number", "exclusiveMinimum": 0 }
+                          }
+                        }
+                      },
+                      "open": { "type": "number" },
+                      "closed": { "type": "number" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["joint", "hold"],
+                    "properties": {
+                      "joint": { "type": "string", "minLength": 1, "maxLength": 63 },
+                      "hold": { "type": "number" }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "kit" }
+          }
+        }
+      ]
+    },
+    "description": {
+      "description": "What draws the model: a manipulation-kit description module (no geometry is held here). `joints` maps a descriptor joint to the URDF joint that takes its value unchanged; a joint it leaves out is drawn by the module's own rules (a gripper's jaws).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module"],
+      "properties": {
+        "module": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*$"
+        },
+        "joints": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 63 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "words": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{1,8})*$" },
+      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 120 }
+    },
+    "xyz": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    }
+  }
+}

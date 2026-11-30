@@ -1,0 +1,9 @@
+{
+  "schema": "omakase.ee_profile.v1",
+  "model": "acme/g1",
+  "display_name": { "en": "ACME G1" },
+  "purpose": { "en": "Gripper" },
+  "joints": [
+    { "name": "jaw", "role": "jaw", "closes_toward": "min" }
+  ]
+}

@@ -1,0 +1,146 @@
+{
+  "schema": "omakase.ee_profile.v1",
+  "model": "robotera/xhand1-lite",
+  "display_name": {
+    "en": "ROBOTERA XHAND1 Lite"
+  },
+  "purpose": {
+    "en": "Six-joint dexterous hand"
+  },
+  "tool": {
+    "mass_kg": 0.847,
+    "com_mm": [
+      0.0,
+      0.0,
+      80.0
+    ],
+    "tcp_xyz_mm": [
+      0.0,
+      0.0,
+      130.0
+    ]
+  },
+  "joints": [
+    {
+      "name": "thumb_bend",
+      "role": "thumb.abduct",
+      "closes_toward": "max"
+    },
+    {
+      "name": "thumb_rota1",
+      "role": "thumb.flex",
+      "closes_toward": "max"
+    },
+    {
+      "name": "index_j1",
+      "role": "index.flex",
+      "closes_toward": "max"
+    },
+    {
+      "name": "mid_j1",
+      "role": "middle.flex",
+      "closes_toward": "max"
+    },
+    {
+      "name": "ring_j1",
+      "role": "ring.flex",
+      "closes_toward": "max"
+    },
+    {
+      "name": "pinky_j1",
+      "role": "pinky.flex",
+      "closes_toward": "max"
+    }
+  ],
+  "retarget": {
+    "kind": "range",
+    "joints": [
+      {
+        "joint": "thumb_bend",
+        "sources": [
+          {
+            "channel": "thumb_cm_yaw",
+            "weight": 0
+          }
+        ],
+        "open": 0.0,
+        "closed": 1.95
+      },
+      {
+        "joint": "thumb_rota1",
+        "sources": [
+          {
+            "channel": "thumb_cm_pitch",
+            "weight": 0.5
+          },
+          {
+            "channel": "thumb_mp_pitch",
+            "weight": 0.5
+          }
+        ],
+        "open": 0.0,
+        "closed": 1.29
+      },
+      {
+        "joint": "index_j1",
+        "sources": [
+          {
+            "channel": "index_mp_pitch",
+            "weight": 0.5
+          },
+          {
+            "channel": "index_pip_pitch",
+            "weight": 0.5
+          }
+        ],
+        "open": 0.0,
+        "closed": 1.51
+      },
+      {
+        "joint": "mid_j1",
+        "sources": [
+          {
+            "channel": "middle_mp_pitch",
+            "weight": 0.5
+          },
+          {
+            "channel": "middle_pip_pitch",
+            "weight": 0.5
+          }
+        ],
+        "open": 0.0,
+        "closed": 1.51
+      },
+      {
+        "joint": "ring_j1",
+        "sources": [
+          {
+            "channel": "ring_mp_pitch",
+            "weight": 0.5
+          },
+          {
+            "channel": "ring_pip_pitch",
+            "weight": 0.5
+          }
+        ],
+        "open": 0.0,
+        "closed": 1.53
+      },
+      {
+        "joint": "pinky_j1",
+        "sources": [
+          {
+            "channel": "pinky_mp_pitch",
+            "weight": 0.5
+          },
+          {
+            "channel": "pinky_pip_pitch",
+            "weight": 0.5
+          }
+        ],
+        "open": 0.0,
+        "closed": 1.46
+      }
+    ]
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "schema": "omakase.ee_profile.v1",
+  "model": "ag/ag-100-100",
+  "display_name": {
+    "en": "DH-Robotics AG-100-100",
+    "ja": "DH-Robotics AG-100-100",
+    "zh": "DH-Robotics AG-100-100"
+  },
+  "purpose": {
+    "en": "Gripper",
+    "ja": "グリッパ",
+    "zh": "夹爪"
+  },
+  "tool": {
+    "mass_kg": 0.8,
+    "com_mm": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "tcp_xyz_mm": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "tcp_rpy_deg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "inertia": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "unmeasured": [
+      "com_mm",
+      "tcp_xyz_mm",
+      "tcp_rpy_deg",
+      "inertia"
+    ]
+  },
+  "tip_connector": "can-fd",
+  "joints": [
+    {
+      "name": "jaw",
+      "role": "jaw",
+      "closes_toward": "min"
+    }
+  ],
+  "description": {
+    "module": "d1/gripper_default",
+    "joints": {
+      "finger": "jaw_r_joint"
+    }
+  }
+}
