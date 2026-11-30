@@ -69,6 +69,11 @@ pub struct ServeOptions {
     /// How long without the daemon's `control` before the provider is told
     /// the daemon is absent.
     pub daemon_stale_after: Duration,
+    /// The clock the heartbeat is stamped with and the daemon's windows are
+    /// judged on (its `control` younger than `daemon_stale_after`, a joint
+    /// sample's age, a command's start deadline): `CLOCK_MONOTONIC` by
+    /// default. A test injects the clock it gives the daemon's side too.
+    pub clock: clock::Clock,
 }
 
 impl ServeOptions {
@@ -83,6 +88,7 @@ impl ServeOptions {
             state_period: Duration::from_millis(20),
             heartbeat_period: Duration::from_millis(50),
             daemon_stale_after: Duration::from_millis(ports::DEFAULT_STALE_AFTER_MS),
+            clock: clock::Clock::real(),
         }
     }
 
@@ -539,8 +545,8 @@ struct Daemon {
     instance_id: u64,
     /// The newest stop generation acted on (or taken as the baseline).
     stop_generation: u64,
-    /// When its newest `control` arrived.
-    last_seen: Option<Instant>,
+    /// When its newest `control` arrived, on [`ServeOptions::clock`].
+    last_seen: Option<u64>,
     /// What the provider was last told.
     reported_present: bool,
 }
@@ -658,16 +664,17 @@ fn run_ports(
         }
         if now >= next_heartbeat {
             next_heartbeat = now + context.options.heartbeat_period;
-            let message = heartbeat.to_wire(model::header(
+            let message = heartbeat.to_wire(model::header_at(
                 context.instance_id,
                 next(&mut seqs.heartbeat),
+                context.options.clock.monotonic_ns(),
             ));
             if let Err(error) = open.heartbeat.send_copy(message) {
                 warn!(?error, "heartbeat publish failed");
             }
         }
 
-        receive_control(open, &context, &mut daemon, now);
+        receive_control(open, &context, &mut daemon);
         receive_joints(open, &context, generation);
         receive_commands(
             open,
@@ -767,7 +774,8 @@ fn send_outbound(
     }
 }
 
-fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, now: Instant) {
+fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon) {
+    let now = context.options.clock.monotonic_ns();
     loop {
         let sample = match ports.control.receive() {
             Ok(Some(sample)) => sample,
@@ -804,9 +812,9 @@ fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, no
             });
         }
     }
-    let present = daemon
-        .last_seen
-        .is_some_and(|seen| now.duration_since(seen) <= context.options.daemon_stale_after);
+    let present = daemon.last_seen.is_some_and(|seen| {
+        Duration::from_nanos(now.saturating_sub(seen)) <= context.options.daemon_stale_after
+    });
     context.daemon_present.store(present, Ordering::Relaxed);
     if present != daemon.reported_present {
         daemon.reported_present = present;
@@ -833,7 +841,11 @@ fn receive_joints(ports: &Ports, context: &PortContext, generation: u64) {
     let Some(targets) = newest else {
         return;
     };
-    let age_ns = clock::monotonic_ns().saturating_sub(targets.issued_mono_ns);
+    let age_ns = context
+        .options
+        .clock
+        .monotonic_ns()
+        .saturating_sub(targets.issued_mono_ns);
     if targets.target_instance_id != context.instance_id
         || targets.descriptor_generation != generation
     {
@@ -913,7 +925,7 @@ fn triage(context: &PortContext, generation: u64, message: &wire::CommandRequest
     if envelope.descriptor_generation != generation {
         return stale("the request was validated against another descriptor generation");
     }
-    if clock::monotonic_ns() > envelope.start_by_mono_ns {
+    if context.options.clock.monotonic_ns() > envelope.start_by_mono_ns {
         return stale("the request arrived after its start deadline");
     }
     match check_set(&context.descriptor, &set) {

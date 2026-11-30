@@ -18,12 +18,18 @@ fn invalid(message: impl Into<String>) -> ContractError {
 /// its `seq`-th on one service.
 #[must_use]
 pub fn header(instance_id: u64, seq: u64) -> Header {
+    header_at(instance_id, seq, crate::clock::monotonic_ns())
+}
+
+/// [`header`] stamped `mono_ns` (the sender's [`crate::clock::Clock`]).
+#[must_use]
+pub const fn header_at(instance_id: u64, seq: u64, mono_ns: u64) -> Header {
     Header {
         schema_version: SCHEMA_VERSION,
         reserved: 0,
         instance_id,
         seq,
-        mono_ns: crate::clock::monotonic_ns(),
+        mono_ns,
     }
 }
 
