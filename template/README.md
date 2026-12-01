@@ -48,6 +48,7 @@ Commit the `Cargo.lock` the first build writes.
 | `crates/d1-ee-acme-provider/tests/packaging.rs` | the program path, the `.env` example and the manifest's launch command agree |
 | `deploy/` | the commented configuration and `.env` examples the package installs under `/opt/<package>/share/` |
 | `manifest.json` | the release's manifest (`omakase-ee-provider/1`); the release workflow fills `conformance.run_url` with its own run |
+| `ee-profile.json` | the model's profile (`omakase.ee_profile.v1`: display name, tool, joint roles and closing directions, retarget, drawing reference), installed at `/usr/share/omakase/ee-profiles/acme/g1.json` |
 | `.github/workflows/ci.yml` | fmt, clippy, tests, the manifest check against the conformance descriptor, the package build |
 | `.github/workflows/release.yml` | on a `v*` tag: the arm64 package, the conformance run, the release's manifest, kept as the run's artifacts |
 
@@ -82,12 +83,19 @@ Commit the `Cargo.lock` the first build writes.
    by, and the postures (`open`, `closed`, and any other such as `pinch`),
    one fraction of each joint's range per joint in descriptor order. CI
    holds the manifest to the descriptor the conformance run accepted.
+5. Write the model's facts in `ee-profile.json`
+   (`docs/third-party-providers.md` of the SDK, section 4a): its display
+   name, its tool when one is known (the same values the descriptor
+   declares), each joint's role and closing direction, and, for a hand, its
+   glove retarget and drawing reference. Rename the installed file in
+   `Cargo.toml` to `usr/share/omakase/ee-profiles/<maker>/<model>.json`.
 
 ## Test
 
 ```sh
 cargo test --workspace --all-features    # conformance included, no robot needed
 d1fw-ee-manifest check manifest.json --descriptor target/conformance/descriptor-a.json
+d1fw-ee-manifest profile check ee-profile.json --descriptor target/conformance/descriptor-a.json --manifest manifest.json
 ```
 
 `d1fw-ee-manifest` is installed from the SDK:

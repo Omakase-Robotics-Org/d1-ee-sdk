@@ -1,6 +1,6 @@
 //! The package and the manifest agree with the SDK's provider conventions:
-//! the program's path, the `.env` the unit reads, and the manifest's launch
-//! command.
+//! the program's path, the `.env` the unit reads, the manifest's launch
+//! command, and where the model's profile is installed.
 
 use d1fw_ee_provider::unit::program_path;
 
@@ -8,6 +8,7 @@ const CARGO_TOML: &str = include_str!("../Cargo.toml");
 const WORKSPACE_TOML: &str = include_str!("../../../Cargo.toml");
 const ENV_EXAMPLE: &str = include_str!("../../../deploy/ee-provider.env.example");
 const MANIFEST: &str = include_str!("../../../manifest.json");
+const PROFILE: &str = include_str!("../../../ee-profile.json");
 
 #[test]
 fn the_program_is_installed_where_the_manifest_runs_it() {
@@ -40,5 +41,18 @@ fn the_manifest_version_is_the_workspace_version() {
             .lines()
             .any(|line| line == format!("version = \"{version}\"")),
         "manifest.json version {version} is the workspace version"
+    );
+}
+
+#[test]
+fn the_profile_is_installed_where_d1_firmwared_reads_it() {
+    let profile: serde_json::Value = serde_json::from_str(PROFILE).expect("ee-profile.json");
+    let model = profile["model"].as_str().expect("a model");
+    assert_eq!(model, d1_ee_acme_provider::MODEL);
+    assert!(
+        CARGO_TOML.contains(&format!(
+            r#"["../../ee-profile.json", "usr/share/omakase/ee-profiles/{model}.json", "644"]"#
+        )),
+        "the package installs ee-profile.json as share/omakase/ee-profiles/<model>.json"
     );
 }

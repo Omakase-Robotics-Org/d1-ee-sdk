@@ -27,6 +27,12 @@
 
 use std::{collections::BTreeMap, fmt};
 
+pub mod profile;
+
+pub use profile::{
+    EeProfile, PROFILE_DIR, PROFILE_SCHEMA_ID, PROFILE_SCHEMA_JSON, install_path, profile_schema,
+};
+
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -756,6 +762,26 @@ pub struct DescriptorView {
     /// `guard_model`.
     #[serde(default)]
     pub guard_model: Option<String>,
+    /// `tool`, when the descriptor declares one.
+    #[serde(default)]
+    pub tool: Option<ToolView>,
+}
+
+/// A descriptor's `tool`, in its own field names and units.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ToolView {
+    /// `mass_kg`.
+    pub mass_kg: f64,
+    /// `com_mm`.
+    pub com_mm: [f64; 3],
+    /// `inertia`.
+    #[serde(default)]
+    pub inertia: [f64; 6],
+    /// `tcp_xyz_mm`.
+    pub tcp_xyz_mm: [f64; 3],
+    /// `tcp_rpy_deg`.
+    #[serde(default)]
+    pub tcp_rpy_deg: [f64; 3],
 }
 
 /// One descriptor joint.

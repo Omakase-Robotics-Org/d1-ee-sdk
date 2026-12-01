@@ -1,7 +1,7 @@
 # The gate on every pull request and on main: formatted, lint-clean, green
 # (the provider's conformance against the SDK's host included), the package
-# builds, and manifest.json agrees with the descriptor the conformance run
-# accepted.
+# builds, and manifest.json and ee-profile.json agree with the descriptor the
+# conformance run accepted.
 name: ci
 
 on:
@@ -14,7 +14,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The first d1-ee-sdk release that carries d1fw-ee-manifest.
+  # The d1-ee-sdk release d1fw-ee-manifest is installed from: the first that
+  # carries `d1fw-ee-manifest profile check` (the manifest check is in
+  # v0.3.0 and later).
   D1FW_EE_MANIFEST_TAG: v0.3.0
 
 jobs:
@@ -55,6 +57,11 @@ jobs:
           cargo install --locked --git https://github.com/Omakase-Robotics-Org/d1-ee-sdk \
             --tag "$D1FW_EE_MANIFEST_TAG" d1fw-ee-manifest
           d1fw-ee-manifest check manifest.json --descriptor target/conformance/descriptor-a.json
+
+      - name: profile
+        run: |
+          d1fw-ee-manifest profile check ee-profile.json \
+            --descriptor target/conformance/descriptor-a.json --manifest manifest.json
 
       - name: package (x86_64)
         run: |

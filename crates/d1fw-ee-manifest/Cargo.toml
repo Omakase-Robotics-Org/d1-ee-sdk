@@ -1,6 +1,6 @@
 [package]
 name = "d1fw-ee-manifest"
-description = "The provider manifest omakase-ee-provider/1: its JSON Schema, the Rust type, the rules a schema cannot state, the check of a manifest against a provider's live descriptor, and the d1fw-ee-manifest command"
+description = "The provider manifest omakase-ee-provider/1 and the end-effector profile omakase.ee_profile.v1: their JSON Schemas, the Rust types, the rules a schema cannot state, the checks against a provider's live descriptor, and the d1fw-ee-manifest command"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,6 +23,8 @@ semver.workspace = true
 jsonschema.workspace = true
 thiserror.workspace = true
 clap.workspace = true
+# The model id grammar a profile's model is held to.
+d1fw-ee-model-id.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

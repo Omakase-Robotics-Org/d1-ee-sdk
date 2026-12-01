@@ -1,0 +1,25 @@
+{
+  "schema": "omakase.ee_profile.v1",
+  "model": "ag/ag-100-100",
+  "display_name": {
+    "en": "DH-Robotics AG-100-100",
+    "ja": "DH-Robotics AG-100-100",
+    "zh": "DH-Robotics AG-100-100"
+  },
+  "purpose": {
+    "en": "Gripper",
+    "ja": "グリッパ",
+    "zh": "夹爪"
+  },
+  "tip_connector": "can-fd",
+  "joints": [
+    {
+      "name": "jaw",
+      "role": "jaw",
+      "closes_toward": "min"
+    }
+  ],
+  "description": {
+    "module": "d1/gripper_default"
+  }
+}

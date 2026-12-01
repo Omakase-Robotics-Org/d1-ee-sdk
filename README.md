@@ -20,7 +20,9 @@ and ships none of them.
 | `crates/d1fw-arm-shm-contract` | the four arm contracts in Rust: names, messages, the command checks, iceoryx2 settings, the layout documents and their SHA-256 pins |
 | `crates/d1-arm-loopbench` | `d1-arm-loopbench`, a client of the arm contracts that streams commands at a chosen rate and reports the written rate, the daemon-added latency, the end-to-end latency and the controller's missed frames |
 | `schema/omakase-ee-provider-1.schema.json` | the provider manifest `omakase-ee-provider/1`: one release of a provider as the robot's fit references it |
-| `crates/d1fw-ee-manifest` | the manifest's Rust type and rules, the check against a provider's descriptor, and the command `d1fw-ee-manifest check` |
+| `schema/omakase.ee_profile.v1.schema.json` | the end-effector profile `omakase.ee_profile.v1`: one model's display name, tool, tip connector mode, joint roles, closing directions and speed limits, glove retarget and drawing reference, shipped by its provider package and served by d1-firmwared |
+| `crates/d1fw-ee-manifest` | the manifest's and the profile's Rust types and rules, their checks against a provider's descriptor, and the commands `d1fw-ee-manifest check` and `d1fw-ee-manifest profile check` |
+| `.github/actions/ee-profile-check` | the CI step a provider repository calls to check its profile against its conformance descriptor and manifest |
 | `crates/d1fw-ee-model-id`, `python/d1_ee_model_id.py` | the end-effector model id `<maker>/<model>` (the descriptor's `model`): its grammar, the alias table of earlier ids outside it, and the module name derived from an id, in Rust and in one standard-library Python file, held to the same fixtures |
 | `template/` | a provider repository to copy: a crate over a fake transport, its conformance test, packaging, CI and release workflows, and its manifest |
 | `deploy/systemd/d1-firmwared-ee-provider@.service` | the template unit that runs a side's provider (installed by the d1-firmwared package) |
@@ -142,6 +144,20 @@ document for the providers it distributes.
 
 ```sh
 cargo run -p d1fw-ee-manifest -- check manifest.json --descriptor descriptor.json
+```
+
+Each model also has a profile, `omakase.ee_profile.v1`
+(`schema/omakase.ee_profile.v1.schema.json`): its display name, tool, tip
+connector mode, each joint's role, closing direction and speed limit, how a
+glove pose drives its joints, and the manipulation-kit description that
+draws it. The provider package installs it at
+`/usr/share/omakase/ee-profiles/<maker>/<model>.json`, and d1-firmwared
+serves it as `profile` in `GET /v1/end_effectors/{side}`
+(`docs/third-party-providers.md`, section 4a).
+
+```sh
+cargo run -p d1fw-ee-manifest -- profile check ee-profile.json \
+  --descriptor descriptor.json --manifest manifest.json
 ```
 
 `template/` is a provider repository to start from (`template/README.md`);

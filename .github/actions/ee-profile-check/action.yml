@@ -1,0 +1,57 @@
+# The profile check every end-effector provider repository runs in its CI:
+# installs d1fw-ee-manifest from this repository at `sdk-rev` and runs
+# `d1fw-ee-manifest profile check` on the provider's ee-profile.json against
+# the descriptor its conformance run accepted and, when given, its manifest.
+#
+#   - uses: Omakase-Robotics-Org/d1-ee-sdk/.github/actions/ee-profile-check@<commit>
+#     with:
+#       sdk-rev: <the same commit>
+#       descriptor: target/conformance/descriptor-a.json
+#       manifest: manifest.json
+#
+# `sdk-rev` names the commit the checker is built from; pass the same commit
+# the `uses:` line pins, so the action and the checker it runs move together.
+name: ee-profile-check
+description: Check an end-effector profile (omakase.ee_profile.v1) against the provider's descriptor and manifest
+
+inputs:
+  sdk-rev:
+    description: The d1-ee-sdk commit to build d1fw-ee-manifest from (40 hex digits, or a short prefix)
+    required: true
+  profile:
+    description: The profile, relative to the workspace
+    required: false
+    default: ee-profile.json
+  descriptor:
+    description: The descriptor the conformance run accepted (a bare descriptor, or a GET /v1/end_effectors/{side} answer); empty skips the descriptor check
+    required: false
+    default: target/conformance/descriptor-a.json
+  manifest:
+    description: The provider manifest (omakase-ee-provider/1); empty skips the manifest check
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: install d1fw-ee-manifest
+      shell: bash
+      env:
+        SDK_REV: ${{ inputs.sdk-rev }}
+      run: |
+        set -euo pipefail
+        cargo install --locked --git https://github.com/Omakase-Robotics-Org/d1-ee-sdk \
+          --rev "$SDK_REV" d1fw-ee-manifest
+
+    - name: profile check
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        DESCRIPTOR: ${{ inputs.descriptor }}
+        MANIFEST: ${{ inputs.manifest }}
+      run: |
+        set -euo pipefail
+        args=(profile check "$PROFILE")
+        if [ -n "$DESCRIPTOR" ]; then args+=(--descriptor "$DESCRIPTOR"); fi
+        if [ -n "$MANIFEST" ]; then args+=(--manifest "$MANIFEST"); fi
+        d1fw-ee-manifest "${args[@]}"
