@@ -205,12 +205,11 @@ fn the_descriptor_check_names_each_disagreement() {
         "{text}"
     );
 
-    // A descriptor with no tool takes any profile tool; a profile with no
-    // tool takes any descriptor's.
-    let mut value = xhand.clone();
-    value.as_object_mut().expect("an object").remove("tool");
-    profile(&value)
-        .check_descriptor(&announced)
+    // A descriptor with no tool takes any profile tool.
+    let mut untooled = announced.clone();
+    untooled.tool = None;
+    profile(&xhand)
+        .check_descriptor(&untooled)
         .expect("no tool to compare");
 }
 

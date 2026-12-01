@@ -3,6 +3,12 @@
   "model": "acme/g1",
   "display_name": { "en": "ACME G1" },
   "purpose": { "en": "Gripper" },
+  "tool": {
+    "mass_kg": 0.5,
+    "com_mm": [0.0, 0.0, 0.0],
+    "tcp_xyz_mm": [0.0, 0.0, 0.0],
+    "unmeasured": ["mass_kg", "com_mm", "tcp_xyz_mm"]
+  },
   "joints": [
     { "name": "jaw", "role": "jaw", "closes_toward": "min" }
   ]

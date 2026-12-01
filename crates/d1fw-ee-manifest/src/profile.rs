@@ -68,9 +68,10 @@ pub struct EeProfile {
     /// One line of what the model is for, by language tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<BTreeMap<String, String>>,
-    /// The tool as registered on the arm.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<ProfileTool>,
+    /// The tool as registered on the arm: required, as every model a profile
+    /// describes is mounted on the arm, which carries its weight; a value not
+    /// yet measured is a placeholder named in `unmeasured`.
+    pub tool: ProfileTool,
     /// The tip connector's mode the model asks for on the flange bus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_connector: Option<String>,
@@ -402,7 +403,8 @@ impl EeProfile {
                 ),
             ));
         }
-        if let (Some(tool), Some(declared)) = (&self.tool, &descriptor.tool) {
+        if let Some(declared) = &descriptor.tool {
+            let tool = &self.tool;
             let rpy = tool.tcp_rpy_deg.unwrap_or_default();
             let inertia = tool.inertia.unwrap_or_default();
             for (field, ours, theirs) in [

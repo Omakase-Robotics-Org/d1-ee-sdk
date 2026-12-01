@@ -5,7 +5,7 @@
   "description": "What one end-effector model is, beyond what its provider's descriptor announces: its display name, its tool, its tip connector mode, each joint's role, closing direction and speed limit, how a glove pose maps onto its joints, and which manipulation-kit description draws it. One document per model, shipped by the model's provider package at share/omakase/ee-profiles/<maker>/<model>.json and served by d1-firmwared as `profile` in GET /v1/end_effectors/{side}. Rules this schema cannot state (the model id grammar beyond its pattern, joint names and order against the descriptor, ranges against the descriptor's limits) are d1fw-ee-manifest's `profile check`.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "model", "display_name", "joints"],
+  "required": ["schema", "model", "display_name", "tool", "joints"],
   "properties": {
     "schema": {
       "const": "omakase.ee_profile.v1"
@@ -26,7 +26,7 @@
       "$ref": "#/$defs/words"
     },
     "tool": {
-      "description": "The model's tool as registered on the arm, with the descriptor's field names and units. Absent: no tool is known for the model. When the provider's descriptor declares a tool, the two agree.",
+      "description": "The model's tool as registered on the arm, with the descriptor's field names and units. Required: every model a profile describes is mounted on the arm, which carries its weight; a value not yet measured is a placeholder named in `unmeasured`. When the provider's descriptor declares a tool, the two agree.",
       "type": "object",
       "additionalProperties": false,
       "required": ["mass_kg", "com_mm", "tcp_xyz_mm"],

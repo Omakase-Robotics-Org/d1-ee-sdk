@@ -24,7 +24,8 @@ versions follow `0.x` SemVer (README, "Versions").
 - The end-effector profile `omakase.ee_profile.v1`
   (`schema/omakase.ee_profile.v1.schema.json`): per model, its display name
   and purpose by language, its tool (in the descriptor's field names, with
-  the fields still unmeasured), its tip connector mode, each joint's role,
+  the fields still unmeasured; required, as every model it describes is
+  mounted on the arm, which carries its weight), its tip connector mode, each joint's role,
   closing direction and speed limit, a `range` glove retarget (weighted
   flexion channels scaled from an open to a closed value per joint, or a
   held value) or `kit` (manipulation-kit holds the model's code), and the
