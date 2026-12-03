@@ -36,10 +36,23 @@
 //! with [`ForceRange::at_percent`], and puts a [`GripForce`] report at
 //! [`GRIP_FORCE`] of every state's detail `data`.
 //!
-//! The daemon's side of both contracts is d1-firmwared's; `d1fw-ee-harness`
+//! A provider that names [`LaneOptions`] in [`ServeOptions::lane`] offers
+//! the direct command lane of the sibling contract `end_effector_lane.shm/1`
+//! as well: a writer the daemon grants the side's lane to sends joint
+//! targets to the provider's socket at its own rate, without the daemon in
+//! the path. The SDK judges every datagram against the daemon's
+//! `lane_control` (grant, generation, token, kill latch, stop generation,
+//! limits, age, keep-alive) with [`lane_contract::gate::Gate`], delivers the
+//! accepted targets through [`Provider::joints`] as it delivers the
+//! daemon's, stops the device once when a writer falls silent past its
+//! keep-alive, and echoes every verdict. While a grant stands the daemon's
+//! own `set` is refused and its `joints` are dropped, so the two paths never
+//! drive the device at once.
+//!
+//! The daemon's side of the contracts is d1-firmwared's; `d1fw-ee-harness`
 //! stands it up in a provider's tests. The contracts' texts are
-//! `spec/end_effector.shm/1.md` and `spec/flange_bus.shm/1.md` at the
-//! repository root.
+//! `spec/end_effector.shm/1.md`, `spec/flange_bus.shm/1.md` and
+//! `spec/end_effector_lane.shm/1.md` at the repository root.
 
 use std::sync::Arc;
 
@@ -61,12 +74,14 @@ use tokio::sync::watch;
 mod backing;
 mod flange;
 mod grip_force;
+mod lane;
 mod runtime;
 #[cfg(any(test, feature = "test-support"))]
 mod test_provider;
 mod tool;
 pub mod unit;
 
+pub use d1fw_ee_lane as lane_contract;
 pub use d1fw_ee_shm_contract::flange::{
     FlangeNames,
     model::{ChannelFacts, Counters, Frame, RxFrame, Status as FlangeStatus, TxKind},
@@ -75,6 +90,7 @@ pub use flange::{FlangeBus, FlangeError, FlangeOptions, FlangeStats};
 pub use grip_force::{
     ForceRange, ForceUnit, GripForce, GripForceMode, check_force_percent, force_percent,
 };
+pub use lane::LaneOptions;
 pub use runtime::{ProviderHandle, ServeOptions, serve};
 #[cfg(any(test, feature = "test-support"))]
 pub use test_provider::{

@@ -337,11 +337,13 @@ version = "0.3.1"
 dependencies = [
  "clap",
  "d1fw-canfd",
+ "d1fw-ee-lane",
  "d1fw-ee-provider",
  "d1fw-ee-shm-contract",
  "iceoryx2",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -377,6 +379,7 @@ name = "d1fw-ee-provider"
 version = "0.3.1"
 dependencies = [
  "async-trait",
+ "d1fw-ee-lane",
  "d1fw-ee-provider",
  "d1fw-ee-shm-contract",
  "iceoryx2",

@@ -6,6 +6,29 @@ versions follow `0.x` SemVer (README, "Versions").
 
 ## [Unreleased]
 
+### Added
+
+- `end_effector_lane.shm/1`, a sibling contract for a direct high-rate
+  command lane: a writer granted a side's lane by d1-firmwared sends joint
+  targets as 320-byte datagrams to the provider's AF_UNIX socket, and the
+  provider judges each one against the daemon's `lane_control` topic
+  (grant, generation, token, kill latch, stop generation), the descriptor's
+  limits, the command's age and the writer's keep-alive. The text is
+  `spec/end_effector_lane.shm/1.md`, the layouts are pinned in
+  `spec/end_effector_lane.shm/1.layout.json`, and the crate
+  `d1fw-ee-lane` holds the wire, the gate and a sender.
+- `ServeOptions::lane` (`LaneOptions`): a provider offers the lane, takes
+  accepted targets through `Provider::joints`, stops the device once when a
+  writer lapses, refuses the daemon's `set` and drops its `joints` while a
+  grant stands, and echoes every verdict on `lane_echo` for observers and
+  recording.
+- `d1fw-ee-harness`: `LaneDaemon` publishes a side's lane control in a
+  provider's tests, and `conformance::lane` drives a provider through every
+  rule of the lane contract.
+- `deploy/`: the `d1-ee-lane` group (sysusers.d) and the
+  `/run/d1-ee-lane` socket directory (tmpfiles.d); the provider unit may
+  write there.
+
 ## [0.3.1] - 2026-11-15
 
 ### Fixed

@@ -17,6 +17,7 @@ path = "src/bin/test_provider.rs"
 [dependencies]
 d1fw-canfd.workspace = true
 d1fw-ee-shm-contract.workspace = true
+d1fw-ee-lane.workspace = true
 d1fw-ee-provider = { workspace = true, features = ["test-support"] }
 iceoryx2.workspace = true
 tokio.workspace = true
@@ -25,3 +26,6 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

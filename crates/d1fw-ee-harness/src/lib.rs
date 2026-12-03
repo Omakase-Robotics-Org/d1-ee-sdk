@@ -22,6 +22,10 @@
 //! - [`ProviderProcess`] and [`conformance::lifecycle`] — a provider binary
 //!   as a child process, and the lifecycle every provider must follow.
 //!
+//! - [`LaneDaemon`] and [`conformance::lane`] — the daemon's side of the
+//!   direct command lane (`end_effector_lane.shm/1`) and the rules every
+//!   provider that offers one must follow.
+//!
 //! The `d1-ee-test-provider` binary serves the SDK's `TestProvider` (a
 //! simulated one-joint gripper) as a process, for a host-side test that
 //! needs a provider to talk to.
@@ -30,12 +34,14 @@ pub mod conformance;
 mod error;
 pub mod golden;
 mod host;
+mod lane;
 mod process;
 mod recorder;
 mod relay;
 
 pub use error::{HostError, HostErrorKind, status};
 pub use host::{Host, HostSettings, JOINTS_FUTURE_TOLERANCE_US, SetRequest};
+pub use lane::{LaneDaemon, LaneGrant};
 pub use process::ProviderProcess;
 pub use recorder::{Recorder, Sent};
 pub use relay::FlangeSettings;

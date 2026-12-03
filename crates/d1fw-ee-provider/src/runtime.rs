@@ -41,6 +41,7 @@ use crate::{
     Provider,
     backing::{self, Backing},
     check_joints, check_set,
+    lane::{LaneOptions, LaneRuntime},
 };
 
 /// How long the port thread waits for work before it polls its ports again.
@@ -69,6 +70,10 @@ pub struct ServeOptions {
     /// How long without the daemon's `control` before the provider is told
     /// the daemon is absent.
     pub daemon_stale_after: Duration,
+    /// The direct command lane (`end_effector_lane.shm/1`) this provider
+    /// offers, or `None` for none (every joint target then comes through the
+    /// daemon, as before the lane). Needs the `joints` capability.
+    pub lane: Option<LaneOptions>,
 }
 
 impl ServeOptions {
@@ -83,6 +88,7 @@ impl ServeOptions {
             state_period: Duration::from_millis(20),
             heartbeat_period: Duration::from_millis(50),
             daemon_stale_after: Duration::from_millis(ports::DEFAULT_STALE_AFTER_MS),
+            lane: None,
         }
     }
 
@@ -216,6 +222,9 @@ pub async fn serve(
 ) -> Result<ProviderHandle, ContractError> {
     options.validate()?;
     let descriptor = provider.descriptor();
+    if let Some(lane) = &options.lane {
+        lane.validate(&descriptor)?;
+    }
     let instance_id = model::new_instance_id();
     descriptor.to_wire(1, model::header(instance_id, 1))?;
 
@@ -551,8 +560,25 @@ fn run_ports(
     redeclarations: &mpsc::Receiver<Descriptor>,
     ready: tokio::sync::oneshot::Sender<Result<(), ContractError>>,
 ) {
+    let mut lane = match context.options.lane.clone() {
+        Some(options) => match LaneRuntime::bind(options, &context.descriptor, context.instance_id)
+        {
+            Ok(lane) => Some(lane),
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                return;
+            }
+        },
+        None => None,
+    };
     let mut ports = match Ports::open(&context.options) {
         Ok(ports) => {
+            if let Some(lane) = &mut lane
+                && let Err(error) = lane.open_ports(&ports._node, context.options.names.base())
+            {
+                let _ = ready.send(Err(error));
+                return;
+            }
             let _ = ready.send(Ok(()));
             Some(ports)
         }
@@ -614,7 +640,13 @@ fn run_ports(
         let Some(open) = ports.as_ref() else {
             if now >= next_reopen {
                 next_reopen = now + backing::PERIOD;
-                match Ports::open(&context.options) {
+                let reopened = Ports::open(&context.options).and_then(|reopened| {
+                    if let Some(lane) = &mut lane {
+                        lane.open_ports(&reopened._node, context.options.names.base())?;
+                    }
+                    Ok(reopened)
+                });
+                match reopened {
                     Ok(reopened) => {
                         info!(
                             service = context.options.names.base(),
@@ -667,8 +699,22 @@ fn run_ports(
             }
         }
 
-        receive_control(open, &context, &mut daemon, now);
-        receive_joints(open, &context, generation);
+        receive_control(open, &context, &mut daemon, lane.as_mut(), now);
+        if let Some(lane) = &mut lane {
+            let outcome = lane.step(generation);
+            if let Some(targets) = outcome.deliver {
+                context.joints.send_replace(Some(targets));
+            }
+            if outcome.stop {
+                let provider = Arc::clone(&context.provider);
+                context.runtime.spawn(async move {
+                    if let Err(error) = provider.stop().await {
+                        warn!(%error, "stop on a lapsed lane failed");
+                    }
+                });
+            }
+        }
+        receive_joints(open, &context, generation, lane.as_ref());
         receive_commands(
             open,
             &context,
@@ -676,6 +722,7 @@ fn run_ports(
             &mut seqs,
             &mut commands,
             &mut next_request_id,
+            lane.as_mut(),
         );
         receive_faults(open, &context, &mut seqs, &mut faults, &mut next_request_id);
         if now >= next_backing_check {
@@ -688,6 +735,9 @@ fn run_ports(
                      another process (systemd-logind RemoveIPC removes an account's segments when \
                      its last login session ends); opening the services again"
                 );
+                if let Some(lane) = &mut lane {
+                    lane.close_ports();
+                }
                 backing::abandon(ports.take());
                 next_reopen = now;
             }
@@ -767,7 +817,13 @@ fn send_outbound(
     }
 }
 
-fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, now: Instant) {
+fn receive_control(
+    ports: &Ports,
+    context: &PortContext,
+    daemon: &mut Daemon,
+    mut lane: Option<&mut LaneRuntime>,
+    now: Instant,
+) {
     loop {
         let sample = match ports.control.receive() {
             Ok(Some(sample)) => sample,
@@ -796,6 +852,9 @@ fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, no
         }
         if control.stop_generation > daemon.stop_generation {
             daemon.stop_generation = control.stop_generation;
+            if let Some(lane) = lane.as_deref_mut() {
+                lane.stop();
+            }
             let provider = Arc::clone(&context.provider);
             context.runtime.spawn(async move {
                 if let Err(error) = provider.stop().await {
@@ -815,7 +874,12 @@ fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, no
     }
 }
 
-fn receive_joints(ports: &Ports, context: &PortContext, generation: u64) {
+fn receive_joints(
+    ports: &Ports,
+    context: &PortContext,
+    generation: u64,
+    lane: Option<&LaneRuntime>,
+) {
     let mut newest = None;
     loop {
         match ports.joints.receive() {
@@ -833,6 +897,13 @@ fn receive_joints(ports: &Ports, context: &PortContext, generation: u64) {
     let Some(targets) = newest else {
         return;
     };
+    if let Some(holder) = lane.and_then(LaneRuntime::granted_to) {
+        debug!(
+            holder,
+            "the daemon's joint targets dropped: the side's lane is granted"
+        );
+        return;
+    }
     let age_ns = clock::monotonic_ns().saturating_sub(targets.issued_mono_ns);
     if targets.target_instance_id != context.instance_id
         || targets.descriptor_generation != generation
@@ -854,6 +925,7 @@ fn receive_commands(
     seqs: &mut Seqs,
     parked: &mut HashMap<u64, CommandRequest>,
     next_id: &mut u64,
+    mut lane: Option<&mut LaneRuntime>,
 ) {
     loop {
         let request = match ports.command.receive() {
@@ -864,8 +936,14 @@ fn receive_commands(
                 break;
             }
         };
-        let outcome = match triage(context, generation, request.payload()) {
+        let granted_to = lane.as_deref().and_then(LaneRuntime::granted_to);
+        let outcome = match triage(context, generation, request.payload(), granted_to) {
             Triage::Run(set) => {
+                if set.is_none()
+                    && let Some(lane) = lane.as_deref_mut()
+                {
+                    lane.stop();
+                }
                 dispatch_command(context, parked, next_id, request, set);
                 continue;
             }
@@ -889,7 +967,12 @@ enum Triage {
     Answer(CommandOutcome),
 }
 
-fn triage(context: &PortContext, generation: u64, message: &wire::CommandRequest) -> Triage {
+fn triage(
+    context: &PortContext,
+    generation: u64,
+    message: &wire::CommandRequest,
+    granted_to: Option<String>,
+) -> Triage {
     let stale =
         |message: &str| Triage::Answer(Err(ProviderError::new(ErrorKind::StaleTarget, message)));
     let envelope = match CommandEnvelope::from_wire(message) {
@@ -915,6 +998,17 @@ fn triage(context: &PortContext, generation: u64, message: &wire::CommandRequest
     }
     if clock::monotonic_ns() > envelope.start_by_mono_ns {
         return stale("the request arrived after its start deadline");
+    }
+    if let Some(holder) = granted_to {
+        // The openness command and the lane never drive the device at once
+        // (`end_effector_lane.shm/1` §5 rule 7).
+        return Triage::Answer(Err(ProviderError::new(
+            ErrorKind::Refused,
+            format!(
+                "the side's joints lane is granted to {holder}; a set waits until the lane is \
+                 released"
+            ),
+        )));
     }
     match check_set(&context.descriptor, &set) {
         Ok(()) => Triage::Run(Some(set)),
