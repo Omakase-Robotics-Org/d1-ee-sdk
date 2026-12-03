@@ -43,4 +43,18 @@ check_arm spec/arm_feedback.shm/1.layout.json FEEDBACK
 check_arm spec/arm_status.shm/1.layout.json STATUS
 check_arm spec/arm_events.shm/1.layout.json EVENTS
 check_arm spec/arm_command.shm/1.layout.json COMMAND
+# The direct command lane pins its layout as LANE_LAYOUT_SHA256, on the line
+# after the declaration.
+lane_source=crates/d1fw-ee-lane/src/layout.rs
+lane_pinned=$(sed -n '/^pub const LANE_LAYOUT_SHA256: &str =$/{n;s/^ *"\([0-9a-f]\{64\}\)";$/\1/p}' "$lane_source")
+lane_actual=$(sha256sum spec/end_effector_lane.shm/1.layout.json | cut -d' ' -f1)
+if [[ -z "$lane_pinned" ]]; then
+  echo "FAIL $lane_source pins no LANE_LAYOUT_SHA256"
+  status=1
+elif [[ "$lane_pinned" != "$lane_actual" ]]; then
+  echo "FAIL spec/end_effector_lane.shm/1.layout.json sha256 $lane_actual, $lane_source pins $lane_pinned"
+  status=1
+else
+  echo "ok   spec/end_effector_lane.shm/1.layout.json $lane_actual"
+fi
 exit "$status"

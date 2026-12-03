@@ -348,6 +348,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "d1fw-ee-lane"
+version = "0.3.1"
+dependencies = [
+ "iceoryx2",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "d1fw-ee-manifest"
 version = "0.3.1"
 dependencies = [

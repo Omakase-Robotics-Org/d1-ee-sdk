@@ -1,0 +1,395 @@
+{
+  "byte_order": "little",
+  "codes": {
+    "CONTROL_GRANTED": 2,
+    "CONTROL_KILL_LATCHED": 1,
+    "modes": {
+      "joints": 1
+    },
+    "verdicts": {
+      "accepted": 0,
+      "bad_token": 8,
+      "control_absent": 3,
+      "count": 11,
+      "future": 14,
+      "keepalive": 16,
+      "kill_latched": 4,
+      "lapsed": 17,
+      "limits": 12,
+      "malformed": 2,
+      "mode": 10,
+      "not_granted": 5,
+      "not_newer": 15,
+      "other_instance": 6,
+      "revoked": 18,
+      "spent": 9,
+      "stale": 13,
+      "stale_generation": 7,
+      "superseded": 1
+    }
+  },
+  "contract": "end_effector_lane.shm/1",
+  "datagram": {
+    "default_dir": "/run/d1-ee-lane",
+    "default_mode": "660",
+    "size": 320,
+    "socket": "AF_UNIX SOCK_DGRAM, bound by the provider at the offer's endpoint"
+  },
+  "default_services": "omakase/ee/<side>/{lane_offer,lane_control,lane_echo}",
+  "iceoryx2": "0.9.3",
+  "limits": {
+    "DEFAULT_MAX_KEEPALIVE_MS": 1000,
+    "ENDPOINT_LEN": 112,
+    "HOLDER_LEN": 64,
+    "MAX_ENDPOINT_BYTES": 107,
+    "MAX_JOINTS": 32,
+    "MAX_KEEPALIVE_MS": 2000,
+    "MIN_KEEPALIVE_MS": 20
+  },
+  "messages": [
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "schema_version",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "mode",
+          "offset": 4,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "sender_instance_id",
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "seq",
+          "offset": 16,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mono_ns",
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "generation",
+          "offset": 32,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "lane_token",
+          "offset": 40,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "timestamp_us",
+          "offset": 48,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "keepalive_ms",
+          "offset": 56,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "joint_count",
+          "offset": 60,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "targets",
+          "offset": 64,
+          "size": 256,
+          "type": "f64[32]"
+        }
+      ],
+      "name": "Command",
+      "size": 320,
+      "type_name": "datagram"
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "schema_version",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "modes",
+          "offset": 4,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "instance_id",
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "seq",
+          "offset": 16,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mono_ns",
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "descriptor_generation",
+          "offset": 32,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "max_keepalive_ms",
+          "offset": 40,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "reserved",
+          "offset": 44,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "endpoint",
+          "offset": 48,
+          "size": 112,
+          "type": "u8[112]"
+        }
+      ],
+      "name": "Offer",
+      "size": 160,
+      "type_name": "omakase_eelane_v1_Offer"
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "schema_version",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "flags",
+          "offset": 4,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "instance_id",
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "seq",
+          "offset": 16,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mono_ns",
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "generation",
+          "offset": 32,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "lane_token",
+          "offset": 40,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "stop_generation",
+          "offset": 48,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "target_instance_id",
+          "offset": 56,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mode",
+          "offset": 64,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "period_ms",
+          "offset": 68,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "holder",
+          "offset": 72,
+          "size": 64,
+          "type": "u8[64]"
+        }
+      ],
+      "name": "Control",
+      "size": 136,
+      "type_name": "omakase_eelane_v1_Control"
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "schema_version",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "verdict",
+          "offset": 4,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "instance_id",
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "seq",
+          "offset": 16,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mono_ns",
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "generation",
+          "offset": 32,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "sender_instance_id",
+          "offset": 40,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "sender_seq",
+          "offset": 48,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "timestamp_us",
+          "offset": 56,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "joint_count",
+          "offset": 64,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "reserved",
+          "offset": 68,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "targets",
+          "offset": 72,
+          "size": 256,
+          "type": "f64[32]"
+        }
+      ],
+      "name": "Echo",
+      "size": 328,
+      "type_name": "omakase_eelane_v1_Echo"
+    }
+  ],
+  "root": "the root and prefix of end_effector.shm/1",
+  "schema_version": 1,
+  "services": [
+    {
+      "enable_safe_overflow": true,
+      "history_size": 1,
+      "max_publishers": 1,
+      "max_subscribers": 4,
+      "pattern": "publish_subscribe",
+      "payload": "Offer",
+      "publisher": "provider",
+      "subscriber": "daemon",
+      "subscriber_max_buffer_size": 2,
+      "suffix": "lane_offer"
+    },
+    {
+      "enable_safe_overflow": true,
+      "history_size": 1,
+      "max_publishers": 1,
+      "max_subscribers": 4,
+      "pattern": "publish_subscribe",
+      "payload": "Control",
+      "publisher": "daemon",
+      "subscriber": "provider",
+      "subscriber_max_buffer_size": 2,
+      "suffix": "lane_control"
+    },
+    {
+      "enable_safe_overflow": true,
+      "history_size": 0,
+      "max_publishers": 1,
+      "max_subscribers": 4,
+      "pattern": "publish_subscribe",
+      "payload": "Echo",
+      "publisher": "provider",
+      "subscriber": "daemon, observers",
+      "subscriber_max_buffer_size": 64,
+      "suffix": "lane_echo"
+    }
+  ],
+  "timing_ms": {
+    "CONTROL_ABSENT_MS": 500,
+    "CONTROL_PERIOD_MS": 100,
+    "FUTURE_TOLERANCE_MS": 1,
+    "MAX_AGE_MS": 200,
+    "OFFER_PERIOD_MS": 500,
+    "OFFER_STALE_MS": 1500
+  }
+}
