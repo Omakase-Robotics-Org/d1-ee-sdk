@@ -23,6 +23,7 @@ use std::{
 };
 
 use d1fw_ee_shm_contract::{
+    clock::Clock,
     flange::{
         self, FlangeNames, TX_WINDOW,
         model::{self, Frame, Heartbeat, RxFrame, Status, TxFrame, TxKind},
@@ -68,6 +69,12 @@ pub struct FlangeOptions {
     /// How often the heartbeat is published; at most
     /// [`flange::MAX_HEARTBEAT_PERIOD_MS`].
     pub heartbeat_period: Duration,
+    /// The clock the heartbeat and every tx frame are stamped with and the
+    /// channel's windows are judged on (the relay's status younger than
+    /// 500 ms, the waits of `send`, `flush` and `wait_admitted`):
+    /// `CLOCK_MONOTONIC` by default. A test injects the clock it gives the
+    /// daemon's side too.
+    pub clock: Clock,
 }
 
 impl FlangeOptions {
@@ -79,6 +86,7 @@ impl FlangeOptions {
             names,
             node_name: "flange-provider".to_owned(),
             heartbeat_period: Duration::from_millis(50),
+            clock: Clock::real(),
         }
     }
 }
@@ -175,7 +183,8 @@ impl Bucket {
 
 /// What `send`, `recv` and the port thread share.
 struct State {
-    status: Option<(Status, Instant)>,
+    /// The newest status and when it arrived, on [`Inner::clock`].
+    status: Option<(Status, u64)>,
     rx: VecDeque<RxFrame>,
     /// The daemon instance and `seq` of the newest received frame.
     last_rx: Option<(u64, u64)>,
@@ -196,6 +205,7 @@ struct State {
 
 struct Inner {
     instance_id: u64,
+    clock: Clock,
     state: Mutex<State>,
     changed: Condvar,
     outbound: Mutex<mpsc::Sender<wire::TxFrame>>,
@@ -249,6 +259,7 @@ impl FlangeBus {
         let (outbound, frames) = mpsc::channel();
         let inner = Arc::new(Inner {
             instance_id: d1fw_ee_shm_contract::model::new_instance_id(),
+            clock: options.clock.clone(),
             state: Mutex::new(State {
                 status: None,
                 rx: VecDeque::new(),
@@ -305,7 +316,7 @@ impl FlangeBus {
     #[must_use]
     pub fn status(&self) -> Option<Status> {
         let state = self.inner.lock();
-        fresh(&state).cloned()
+        fresh(&state, &self.inner.clock).cloned()
     }
 
     /// Whether the relay's newest status (within the last 500 ms) says the
@@ -315,7 +326,7 @@ impl FlangeBus {
     #[must_use]
     pub fn arm_faulted(&self) -> bool {
         let state = self.inner.lock();
-        fresh(&state).is_some_and(|status| status.arm_faulted)
+        fresh(&state, &self.inner.clock).is_some_and(|status| status.arm_faulted)
     }
 
     /// What this client counted.
@@ -332,21 +343,21 @@ impl FlangeBus {
     /// The reason it is not admitted when `timeout` passes first, or
     /// [`FlangeError::Closed`].
     pub fn wait_admitted(&self, timeout: Duration) -> Result<Status, FlangeError> {
-        let deadline = Instant::now() + timeout;
+        let clock = &self.inner.clock;
+        let deadline = clock.deadline(timeout);
         let mut state = self.inner.lock();
         loop {
-            let refusal = match admission(&state, self.inner.instance_id) {
+            let refusal = match admission(&state, &self.inner) {
                 Ok(status) => return Ok(status.clone()),
                 Err(refusal) => refusal,
             };
-            let now = Instant::now();
-            if now >= deadline {
+            let Some(left) = clock.left(deadline) else {
                 return Err(refusal);
-            }
+            };
             state = self
                 .inner
                 .changed
-                .wait_timeout(state, (deadline - now).min(Duration::from_millis(50)))
+                .wait_timeout(state, left.min(Duration::from_millis(50)))
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
@@ -367,10 +378,11 @@ impl FlangeBus {
         frame
             .validate()
             .map_err(|error| FlangeError::Invalid(error.to_string()))?;
-        let deadline = Instant::now() + SEND_WAIT;
+        let clock = &self.inner.clock;
+        let deadline = clock.deadline(SEND_WAIT);
         let mut state = self.inner.lock();
         loop {
-            let status = admission(&state, self.inner.instance_id)?.clone();
+            let status = admission(&state, &self.inner)?.clone();
             if kind == TxKind::Motion && status.latched {
                 return Err(FlangeError::Latched);
             }
@@ -403,14 +415,13 @@ impl FlangeBus {
             let Some((wait, why)) = wait else {
                 break;
             };
-            let now = Instant::now();
-            if now >= deadline {
+            let Some(left) = clock.left(deadline) else {
                 return Err(FlangeError::Busy(why.to_owned()));
-            }
+            };
             state = self
                 .inner
                 .changed
-                .wait_timeout(state, wait.min(deadline - now))
+                .wait_timeout(state, wait.min(left))
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
@@ -418,7 +429,7 @@ impl FlangeBus {
         let message = TxFrame::to_wire(
             frame,
             kind,
-            model::header(self.inner.instance_id, state.tx_seq),
+            model::header_at(self.inner.instance_id, state.tx_seq, clock.monotonic_ns()),
         )
         .map_err(|error| FlangeError::Invalid(error.to_string()))?;
         state.stats.tx_published += 1;
@@ -439,25 +450,25 @@ impl FlangeBus {
     /// [`FlangeError::Busy`] when it has not within `timeout`; the
     /// admission errors of [`Self::send`]; [`FlangeError::Closed`].
     pub fn flush(&self, timeout: Duration) -> Result<(), FlangeError> {
-        let deadline = Instant::now() + timeout;
+        let clock = &self.inner.clock;
+        let deadline = clock.deadline(timeout);
         let mut state = self.inner.lock();
         loop {
-            let seen = taken(&state, admission(&state, self.inner.instance_id)?);
+            let seen = taken(&state, admission(&state, &self.inner)?);
             if seen >= state.tx_seq {
                 return Ok(());
             }
-            let now = Instant::now();
-            if now >= deadline {
+            let Some(left) = clock.left(deadline) else {
                 return Err(FlangeError::Busy(format!(
                     "the relay has taken frames up to {seen} of {} within {} ms",
                     state.tx_seq,
                     timeout.as_millis()
                 )));
-            }
+            };
             state = self
                 .inner
                 .changed
-                .wait_timeout(state, deadline - now)
+                .wait_timeout(state, left)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
@@ -506,11 +517,11 @@ impl Drop for FlangeBus {
     }
 }
 
-fn fresh(state: &State) -> Option<&Status> {
+fn fresh<'a>(state: &'a State, clock: &Clock) -> Option<&'a Status> {
     state
         .status
         .as_ref()
-        .filter(|(_, at)| at.elapsed() <= DAEMON_STALE)
+        .filter(|(_, at)| clock.since(*at) <= DAEMON_STALE)
         .map(|(status, _)| status)
 }
 
@@ -522,11 +533,12 @@ fn taken(state: &State, status: &Status) -> u64 {
 
 /// The newest status when it admits `instance` with the channel up, or why
 /// not.
-fn admission(state: &State, instance: u64) -> Result<&Status, FlangeError> {
+fn admission<'a>(state: &'a State, inner: &Inner) -> Result<&'a Status, FlangeError> {
+    let instance = inner.instance_id;
     if state.closed {
         return Err(FlangeError::Closed);
     }
-    let Some(status) = fresh(state) else {
+    let Some(status) = fresh(state, &inner.clock) else {
         return Err(FlangeError::NotAdmitted(format!(
             "no status from d1-firmwared for {} ms (is the side declared with flange_bus = true?)",
             DAEMON_STALE.as_millis()
@@ -734,8 +746,10 @@ fn run(
         if now >= next_heartbeat {
             next_heartbeat = now + options.heartbeat_period;
             heartbeat_seq += 1;
-            let message =
-                Heartbeat::to_wire(period_ms, model::header(inner.instance_id, heartbeat_seq));
+            let message = Heartbeat::to_wire(
+                period_ms,
+                model::header_at(inner.instance_id, heartbeat_seq, inner.clock.monotonic_ns()),
+            );
             if let Err(error) = open.heartbeat.send_copy(message) {
                 warn!(?error, "heartbeat publish failed");
             }
@@ -803,7 +817,7 @@ fn receive(inner: &Inner, ports: &Ports) -> bool {
     let mut state = inner.lock();
     if let Some(status) = newest_status {
         rebind(&mut state, &status, inner.instance_id);
-        state.status = Some((status, Instant::now()));
+        state.status = Some((status, inner.clock.monotonic_ns()));
         changed = true;
     }
     for frame in received {

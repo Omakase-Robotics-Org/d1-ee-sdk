@@ -36,7 +36,8 @@ use std::{
 use d1fw_canfd::CanFdBus;
 use d1fw_ee_provider::{GripForce, check_force_percent};
 use d1fw_ee_shm_contract::{
-    FORCE_PERCENT, GRIP_FORCE, clock,
+    FORCE_PERCENT, GRIP_FORCE,
+    clock::{self, Clock},
     model::{
         self, Command, CommandEnvelope, CommandOutcome, ContractError, Control, FaultEnvelope,
         FaultOp, FaultOutcome, Heartbeat, JointTargets, SetCommand,
@@ -99,6 +100,14 @@ pub struct HostSettings {
     /// The relay of the side's flange CAN channel, for a side whose device
     /// sits on it ([`Host::start_with_flange_channel`]).
     pub flange: Option<FlangeSettings>,
+    /// The clock the side's windows are judged on and what it sends is
+    /// stamped with: the provider's heartbeat and state ages, a command's
+    /// start deadline, a joint sample's stamp, and the flange relay's tx age
+    /// and heartbeat windows. `CLOCK_MONOTONIC` by default, as d1-firmwared
+    /// uses; a test injects a [`clock::ManualClock`] here and into the
+    /// provider's `ServeOptions` and `FlangeOptions`, so both sides stamp and
+    /// judge on one clock that moves only when the test says.
+    pub clock: Clock,
 }
 
 impl HostSettings {
@@ -117,6 +126,7 @@ impl HostSettings {
             stale_after: Duration::from_millis(ports::DEFAULT_STALE_AFTER_MS),
             expect_model: None,
             flange: None,
+            clock: Clock::real(),
         }
     }
 }
@@ -176,14 +186,16 @@ impl SetRequest {
 struct Status {
     transport_error: Option<String>,
     link: Option<Link>,
-    state: Option<(model::State, Instant)>,
+    /// The newest state and when it arrived, on [`HostSettings::clock`].
+    state: Option<(model::State, u64)>,
 }
 
 #[derive(Debug)]
 struct Link {
     instance_id: u64,
     node_id: Option<u16>,
-    last_heartbeat: Option<Instant>,
+    /// When the newest heartbeat arrived, on [`HostSettings::clock`].
+    last_heartbeat: Option<u64>,
     heartbeat_generation: u64,
     accepted_generation: Option<u64>,
     refusal: Option<String>,
@@ -250,7 +262,7 @@ impl Shared {
                 "the end-effector provider on {service} has sent no heartbeat yet"
             ));
         };
-        let age = heartbeat.elapsed();
+        let age = self.settings.clock.since(heartbeat);
         if age > self.settings.stale_after {
             return Err(format!(
                 "the end-effector provider on {service} has sent no heartbeat for {} ms (stale \
@@ -401,6 +413,7 @@ impl Host {
             settings.root.clone(),
             flange,
             settings.stale_after,
+            settings.clock.clone(),
             channel,
         );
         Self::start_inner(settings, Some(relay))
@@ -762,7 +775,7 @@ impl Host {
                 self.shared.service()
             )));
         };
-        let fresh = received.elapsed() <= self.shared.settings.stale_after;
+        let fresh = self.shared.settings.clock.since(*received) <= self.shared.settings.stale_after;
         let mut state = sample.clone();
         state.live = state.live && fresh;
         if detail_schema.as_deref() != state.detail.as_ref().map(|detail| detail.schema.as_str()) {
@@ -902,7 +915,11 @@ impl Host {
         let envelope = CommandEnvelope {
             target_instance_id: target.0,
             descriptor_generation: target.1,
-            start_by_mono_ns: clock::monotonic_ns()
+            start_by_mono_ns: self
+                .shared
+                .settings
+                .clock
+                .monotonic_ns()
                 .saturating_add(ports::START_WINDOW_MS * 1_000_000),
             command,
         };
@@ -1320,7 +1337,7 @@ fn on_heartbeat(shared: &Shared, message: &wire::Heartbeat) {
         let mut status = shared.status.lock().expect("status lock");
         link_for(&mut status, message.header.instance_id);
         if let Some(link) = status.link.as_mut() {
-            link.last_heartbeat = Some(Instant::now());
+            link.last_heartbeat = Some(shared.settings.clock.monotonic_ns());
             link.heartbeat_generation = heartbeat.descriptor_generation;
         }
     }
@@ -1368,7 +1385,8 @@ fn receive(shared: &Shared, state: &Loop) {
         && let Ok((sample, sample_generation)) = model::State::from_wire(&message, dof)
         && sample_generation == generation
     {
-        shared.status.lock().expect("status lock").state = Some((sample, Instant::now()));
+        shared.status.lock().expect("status lock").state =
+            Some((sample, shared.settings.clock.monotonic_ns()));
     }
     for message in ticks {
         if message.header.instance_id != instance {
@@ -1402,7 +1420,7 @@ fn publish(shared: &Shared, state: &mut Loop) {
         && let Some(mut message) = state.held_joints.take()
     {
         // Stamped when it leaves: a provider ages a sample from this stamp.
-        message.header.mono_ns = clock::monotonic_ns();
+        message.header.mono_ns = shared.settings.clock.monotonic_ns();
         let _ = ports.joints.send_copy(*message);
     }
 }

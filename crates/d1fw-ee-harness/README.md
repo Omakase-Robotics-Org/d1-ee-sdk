@@ -25,3 +25,20 @@ provider's tests, so a provider is proven without d1-firmwared or a robot:
 
 The host is a copy of the daemon's behaviour, not the daemon: a provider that
 passes here is then run once against `d1-firmwared run --backend sim`.
+
+## An injected clock
+
+Every window of both contracts that a test host and an in-process provider
+judge on time can be judged on an injected clock instead of
+`CLOCK_MONOTONIC`: the relay's 100 ms tx age limit and its heartbeat window,
+the flange channel's waits (`send`, `flush`, `wait_admitted`) and its 500 ms
+status freshness, the host's provider-heartbeat and state windows, a
+command's start deadline and a joint sample's age. Give one
+`contract::clock::ManualClock` (as `.clock()`) to `HostSettings::clock`,
+`FlangeOptions::clock` and `ServeOptions::clock` (`d1fw-ee-hand`'s harness:
+`host_with_clock`, `provide_with_clock`), and move it from the test's own
+scenario. A window then runs out when the test moves the clock past it, not
+when a busy machine delays a thread; waits still sleep in real time. The
+default is the real clock, so a robot and a provider process behave as
+before. The tx rate ceiling stays on the real clock on both sides.
+`tests/clock.rs` shows each window decided by the clock.

@@ -20,7 +20,7 @@ use std::{
 
 use d1fw_canfd::{CanFdBus, CanFdFrame, FrameKind};
 use d1fw_ee_shm_contract::{
-    clock,
+    clock::Clock,
     flange::{
         self, FlangeNames, MAX_FRAME_LEN, TX_MAX_AGE_MS,
         model::{self, ChannelFacts, Counters, Frame, Heartbeat, RxFrame, Status, TxFrame, TxKind},
@@ -96,6 +96,9 @@ struct Shared {
     root: ShmRoot,
     settings: FlangeSettings,
     stale_after: Duration,
+    /// The clock frames and statuses are stamped with and the windows are
+    /// judged on (a tx frame's age, the provider's heartbeat age).
+    clock: Clock,
     instance_id: u64,
     bus: Arc<dyn CanFdBus>,
     /// The soft-kill latch: while it stands, every motion frame is refused.
@@ -128,12 +131,13 @@ pub(crate) struct FlangeRelay {
 
 impl FlangeRelay {
     /// Relay `bus` for `side` under `root`, admitting a provider whose
-    /// heartbeat is younger than `stale_after`.
+    /// heartbeat is younger than `stale_after` on `clock`.
     pub(crate) fn start(
         side: String,
         root: ShmRoot,
         settings: FlangeSettings,
         stale_after: Duration,
+        clock: Clock,
         bus: Arc<dyn CanFdBus>,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -141,6 +145,7 @@ impl FlangeRelay {
             root,
             settings,
             stale_after,
+            clock,
             instance_id: d1fw_ee_shm_contract::model::new_instance_id(),
             bus,
             latched: AtomicBool::new(false),
@@ -203,7 +208,7 @@ fn receive_channel(shared: &Shared, received: &mpsc::Sender<Received>, stop: &At
         let started = Instant::now();
         match shared.bus.recv(RX_WAIT) {
             Ok(Some(frame)) => {
-                let mono_ns = clock::monotonic_ns();
+                let mono_ns = shared.clock.monotonic_ns();
                 if received.send(Received::Frame { frame, mono_ns }).is_err() {
                     return;
                 }
@@ -458,7 +463,11 @@ fn publish_rx(shared: &Shared, relay: &mut Relay, frame: &CanFdFrame, mono_ns: u
     match RxFrame::to_wire(
         &frame,
         mono_ns,
-        model::header(shared.instance_id, relay.rx_seq),
+        model::header_at(
+            shared.instance_id,
+            relay.rx_seq,
+            shared.clock.monotonic_ns(),
+        ),
     ) {
         Ok(message) => {
             if let Err(error) = ports.rx.send_copy(message) {
@@ -501,7 +510,7 @@ fn receive_heartbeats(shared: &Shared, relay: &mut Relay) {
             }
         }
     }
-    let now = clock::monotonic_ns();
+    let now = shared.clock.monotonic_ns();
     let stale_ns = u64::try_from(shared.stale_after.as_nanos()).unwrap_or(u64::MAX);
     if let Some(heartbeat) = newest
         && now.saturating_sub(heartbeat.mono_ns) <= stale_ns
@@ -599,7 +608,7 @@ fn gate(
     {
         return Err(Refusal::Unbound);
     }
-    let age_ns = clock::monotonic_ns().saturating_sub(decoded.mono_ns);
+    let age_ns = shared.clock.monotonic_ns().saturating_sub(decoded.mono_ns);
     if age_ns > TX_MAX_AGE_MS * 1_000_000 {
         return Err(Refusal::Stale);
     }
@@ -693,10 +702,11 @@ fn publish_status(shared: &Shared, relay: &mut Relay) {
         channel_error: relay.channel_error.clone(),
         counters: relay.counters,
     };
-    if let Err(error) = ports
-        .status
-        .send_copy(status.to_wire(model::header(shared.instance_id, relay.status_seq)))
-    {
+    if let Err(error) = ports.status.send_copy(status.to_wire(model::header_at(
+        shared.instance_id,
+        relay.status_seq,
+        shared.clock.monotonic_ns(),
+    ))) {
         warn!(?error, service = shared.base(), "status publish failed");
     }
     relay.published = Some(summary);
