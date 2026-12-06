@@ -40,6 +40,9 @@ versions follow `0.x` SemVer (README, "Versions").
   provider is never driven after a stop that came after the target. Before,
   a lane datagram taken in the same wake as a stop, or one waiting behind a
   call in flight, could drive the stopped device again.
+- `Endpoint::drain` reads at most `MAX_DRAIN` (64) datagrams at once, so a
+  writer that floods a lane socket cannot keep the provider's port thread
+  from its stops, heartbeats and state.
 
 ## [0.3.1] - 2026-11-15
 

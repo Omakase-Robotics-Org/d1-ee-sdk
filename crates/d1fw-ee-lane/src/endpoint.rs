@@ -9,6 +9,14 @@ use std::{
 
 use crate::{MAX_ENDPOINT_BYTES, frame::COMMAND_LEN};
 
+/// The most datagrams [`Endpoint::drain`] reads at once. A provider's port
+/// thread drains once per wake (every few milliseconds), so this is far
+/// above any writer the gate would accept (a provider's ceiling is at most
+/// a few hundred hertz), and a writer that floods the socket cannot keep
+/// the thread from its stops, heartbeats and state: what is left waits for
+/// the next wake, and the socket's own buffer drops the excess.
+pub const MAX_DRAIN: usize = 64;
+
 /// A bound lane socket. Dropping it removes the socket file.
 #[derive(Debug)]
 pub struct Endpoint {
@@ -63,17 +71,21 @@ impl Endpoint {
         &self.path
     }
 
-    /// Every datagram waiting, oldest first; none when nothing waits. A
-    /// datagram longer than a command is returned truncated to one byte more
-    /// than a command, so the gate refuses it as malformed.
+    /// The datagrams waiting, oldest first, at most [`MAX_DRAIN`]; none when
+    /// nothing waits. A datagram longer than a command is returned truncated
+    /// to one byte more than a command, so the gate refuses it as malformed.
     ///
     /// # Errors
     ///
     /// A receive error other than `WouldBlock`.
     pub fn drain(&self) -> io::Result<Vec<Vec<u8>>> {
+        self.drain_at_most(MAX_DRAIN)
+    }
+
+    fn drain_at_most(&self, most: usize) -> io::Result<Vec<Vec<u8>>> {
         let mut datagrams = Vec::new();
         let mut buffer = [0_u8; COMMAND_LEN + 1];
-        loop {
+        while datagrams.len() < most {
             match self.socket.recv(&mut buffer) {
                 Ok(length) => datagrams.push(buffer[..length].to_vec()),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(datagrams),
@@ -81,6 +93,7 @@ impl Endpoint {
                 Err(error) => return Err(error),
             }
         }
+        Ok(datagrams)
     }
 }
 
@@ -132,6 +145,14 @@ mod tests {
         assert_eq!(datagrams[0], vec![1, 2, 3]);
         assert_eq!(datagrams[1].len(), COMMAND_LEN + 1);
         assert!(endpoint.drain().unwrap().is_empty());
+        // A flood is read a bounded batch at a time, nothing lost in between
+        // (a small batch: macOS queues few datagrams on a Unix socket).
+        for index in 0..5_u8 {
+            sender.send_to(&[index], &path).unwrap();
+        }
+        let first = endpoint.drain_at_most(3).unwrap();
+        assert_eq!(first, [vec![0], vec![1], vec![2]]);
+        assert_eq!(endpoint.drain().unwrap(), [vec![3], vec![4]]);
         // A second bind replaces a socket left behind.
         std::mem::forget(endpoint);
         let again = Endpoint::bind(&path, 0o600).unwrap();
