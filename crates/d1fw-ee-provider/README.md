@@ -29,12 +29,21 @@ memory.
   frame while more than `TX_WINDOW` are untaken or the rate ceiling is
   reached (a stop is never held for the ceiling). `wait_admitted` waits for
   the relay to bind this provider.
+- Calibration (`end_effector_calibration.shm/1`) — a provider declares its
+  procedures in `Provider::calibration_procedures`, may refuse a start in
+  `calibration_ready`, and runs one in `calibrate`, reporting through
+  `CalibrationProgress`. `serve` publishes the declaration and the run,
+  answers start and abort requests, refuses `set` and drops joint targets
+  while a run stands, and aborts the run (dropping the `calibrate` future,
+  then calling `stop` when the procedure moves) on an abort, on every stop,
+  on the daemon's absence and past the declared bound.
 - `TestProvider` (feature `test-support`) — a simulated one-joint gripper
   that records every call, for the daemon's tests.
 
 ## Scope
 
 It depends on the contract and tokio, never on d1-firmwared's crates. The contracts'
-texts are `spec/end_effector.shm/1.md` and `spec/flange_bus.shm/1.md`; a
+texts are `spec/end_effector.shm/1.md`, `spec/flange_bus.shm/1.md` and
+`spec/end_effector_calibration.shm/1.md`; a
 provider in another language implements the same messages from their
 `1.layout.json` files.

@@ -40,7 +40,9 @@ use tracing::{debug, info, warn};
 use crate::{
     Provider,
     backing::{self, Backing},
+    calibration::{CalibrationRuntime, Finished, Gate},
     check_joints, check_set,
+    lane::{LaneOptions, LaneRuntime},
 };
 
 /// How long the port thread waits for work before it polls its ports again.
@@ -69,6 +71,10 @@ pub struct ServeOptions {
     /// How long without the daemon's `control` before the provider is told
     /// the daemon is absent.
     pub daemon_stale_after: Duration,
+    /// The direct command lane (`end_effector_lane.shm/1`) this provider
+    /// offers, or `None` for none (every joint target then comes through the
+    /// daemon, as before the lane). Needs the `joints` capability.
+    pub lane: Option<LaneOptions>,
 }
 
 impl ServeOptions {
@@ -83,6 +89,7 @@ impl ServeOptions {
             state_period: Duration::from_millis(20),
             heartbeat_period: Duration::from_millis(50),
             daemon_stale_after: Duration::from_millis(ports::DEFAULT_STALE_AFTER_MS),
+            lane: None,
         }
     }
 
@@ -216,6 +223,14 @@ pub async fn serve(
 ) -> Result<ProviderHandle, ContractError> {
     options.validate()?;
     let descriptor = provider.descriptor();
+    if let Some(lane) = &options.lane {
+        lane.validate(&descriptor)?;
+    }
+    let procedures = provider.calibration_procedures();
+    if !procedures.is_empty() {
+        d1fw_ee_calibration::model::check_procedures(&procedures)
+            .map_err(|error| ContractError::Invalid(error.to_string()))?;
+    }
     let instance_id = model::new_instance_id();
     descriptor.to_wire(1, model::header(instance_id, 1))?;
 
@@ -224,7 +239,7 @@ pub async fn serve(
     let daemon_present = Arc::new(AtomicBool::new(false));
     let (outbound, outbound_receiver) = mpsc::channel();
     let (ready, ready_receiver) = tokio::sync::oneshot::channel();
-    let (joints_sender, joints_receiver) = watch::channel::<Option<JointTargets>>(None);
+    let (motion, joints_receiver) = Motion::new();
     let (redeclare, redeclarations) = mpsc::channel();
     let settled = Arc::new(AtomicU64::new(0));
 
@@ -238,8 +253,9 @@ pub async fn serve(
             stop: Arc::clone(&stop),
             daemon_present: Arc::clone(&daemon_present),
             outbound: outbound.clone(),
-            joints: joints_sender,
+            motion: motion.clone(),
             settled: Arc::clone(&settled),
+            procedures,
         };
         std::thread::Builder::new()
             .name("ee-provider-ports".to_owned())
@@ -273,6 +289,7 @@ pub async fn serve(
     )));
     handle.tasks.push(tokio::spawn(drive_joints(
         Arc::clone(&provider),
+        motion,
         joints_receiver,
     )));
     if let Some(ticks) = provider.ticks() {
@@ -329,15 +346,84 @@ async fn read_states(
     }
 }
 
-/// Hand the newest joint targets to the provider, one call at a time.
+/// The joint targets the provider is to be driven to (the daemon's or the
+/// lane's), and the stops that void them.
+///
+/// A stop must take effect against every target not yet applied, wherever
+/// it is: one waiting to be taken, one taken but not yet handed to the
+/// provider, one the provider is still applying. The port thread hands a
+/// target over stamped with the count of stops so far, and a stop raises the
+/// count and clears the waiting target ([`Motion::void`]); [`drive_joints`]
+/// applies a target only under the motion turn and only if no stop came
+/// after it, and a stop runs the provider's `stop` under the same turn
+/// ([`Motion::stopping`]), so it waits for a call in flight and no call
+/// follows it.
+#[derive(Clone)]
+struct Motion {
+    targets: watch::Sender<Option<(u64, JointTargets)>>,
+    stops: Arc<AtomicU64>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Motion {
+    fn new() -> (Self, watch::Receiver<Option<(u64, JointTargets)>>) {
+        let (targets, receiver) = watch::channel(None);
+        let motion = Self {
+            targets,
+            stops: Arc::new(AtomicU64::new(0)),
+            turn: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        (motion, receiver)
+    }
+
+    /// Hand `targets` to [`drive_joints`], replacing any not yet taken.
+    fn drive(&self, targets: JointTargets) {
+        let stops = self.stops.load(Ordering::Acquire);
+        self.targets.send_replace(Some((stops, targets)));
+    }
+
+    /// A stop: no target handed over before it is applied from now on.
+    fn void(&self) {
+        self.stops.fetch_add(1, Ordering::AcqRel);
+        self.targets.send_replace(None);
+    }
+
+    /// Run `stop` (the provider's) once a `joints` call in flight has
+    /// returned. Call [`Motion::void`] first, on the port thread.
+    async fn stopping<T>(&self, stop: impl Future<Output = T>) -> T {
+        let _turn = self.turn.lock().await;
+        stop.await
+    }
+
+    /// Void the targets and run the provider's stop on `runtime`.
+    fn stop(&self, context: &PortContext, why: &'static str) {
+        self.void();
+        let motion = self.clone();
+        let provider = Arc::clone(&context.provider);
+        context.runtime.spawn(async move {
+            if let Err(error) = motion.stopping(provider.stop()).await {
+                warn!(%error, "{why} failed");
+            }
+        });
+    }
+}
+
+/// Hand the newest joint targets to the provider, one call at a time, none
+/// after a stop that came after it ([`Motion`]).
 async fn drive_joints(
     provider: Arc<dyn Provider>,
-    mut targets: watch::Receiver<Option<JointTargets>>,
+    motion: Motion,
+    mut targets: watch::Receiver<Option<(u64, JointTargets)>>,
 ) {
     while targets.changed().await.is_ok() {
-        let Some(command) = targets.borrow_and_update().clone() else {
+        let Some((stops, command)) = targets.borrow_and_update().clone() else {
             continue;
         };
+        let _turn = motion.turn.lock().await;
+        if motion.stops.load(Ordering::Acquire) != stops {
+            debug!("joint targets dropped: a stop came after them");
+            continue;
+        }
         if let Err(error) = provider.joints(command.targets, command.timestamp_us).await {
             debug!(%error, "joint targets refused by the provider");
         }
@@ -362,9 +448,11 @@ struct PortContext {
     stop: Arc<AtomicBool>,
     daemon_present: Arc<AtomicBool>,
     outbound: mpsc::Sender<Outbound>,
-    joints: watch::Sender<Option<JointTargets>>,
+    motion: Motion,
     /// Counts the commands that completed; see [`read_states`].
     settled: Arc<AtomicU64>,
+    /// The calibration procedures the provider declares (checked).
+    procedures: Vec<d1fw_ee_calibration::model::Procedure>,
 }
 
 type CommandServer = Server<Ipc, wire::CommandRequest, (), wire::CommandResponse, ()>;
@@ -551,8 +639,35 @@ fn run_ports(
     redeclarations: &mpsc::Receiver<Descriptor>,
     ready: tokio::sync::oneshot::Sender<Result<(), ContractError>>,
 ) {
+    let mut lane = match context.options.lane.clone() {
+        Some(options) => match LaneRuntime::bind(options, &context.descriptor, context.instance_id)
+        {
+            Ok(lane) => Some(lane),
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                return;
+            }
+        },
+        None => None,
+    };
+    let mut calibration =
+        CalibrationRuntime::new(std::mem::take(&mut context.procedures), context.instance_id);
+    let (finished, finished_runs) = mpsc::channel::<Finished>();
     let mut ports = match Ports::open(&context.options) {
         Ok(ports) => {
+            if let Some(lane) = &mut lane
+                && let Err(error) = lane.open_ports(&ports._node, context.options.names.base())
+            {
+                let _ = ready.send(Err(error));
+                return;
+            }
+            if let Some(calibration) = &mut calibration
+                && let Err(error) =
+                    calibration.open_ports(&ports._node, context.options.names.base())
+            {
+                let _ = ready.send(Err(error));
+                return;
+            }
             let _ = ready.send(Ok(()));
             Some(ports)
         }
@@ -614,7 +729,16 @@ fn run_ports(
         let Some(open) = ports.as_ref() else {
             if now >= next_reopen {
                 next_reopen = now + backing::PERIOD;
-                match Ports::open(&context.options) {
+                let reopened = Ports::open(&context.options).and_then(|reopened| {
+                    if let Some(lane) = &mut lane {
+                        lane.open_ports(&reopened._node, context.options.names.base())?;
+                    }
+                    if let Some(calibration) = &mut calibration {
+                        calibration.open_ports(&reopened._node, context.options.names.base())?;
+                    }
+                    Ok(reopened)
+                });
+                match reopened {
                     Ok(reopened) => {
                         info!(
                             service = context.options.names.base(),
@@ -667,8 +791,57 @@ fn run_ports(
             }
         }
 
-        receive_control(open, &context, &mut daemon, now);
-        receive_joints(open, &context, generation);
+        while let Ok(run) = finished_runs.try_recv() {
+            if let Some(calibration) = &mut calibration {
+                calibration.finish(run);
+            }
+        }
+        receive_control(
+            open,
+            &context,
+            &mut daemon,
+            lane.as_mut(),
+            calibration.as_mut(),
+            now,
+        );
+        let calibrating = calibration
+            .as_ref()
+            .is_some_and(CalibrationRuntime::running);
+        if let Some(lane) = &mut lane {
+            let outcome = lane.step(generation);
+            if let Some(targets) = outcome.deliver {
+                if calibrating {
+                    debug!("lane targets dropped: a calibration run has the device");
+                } else {
+                    context.motion.drive(targets);
+                }
+            }
+            if outcome.stop {
+                if let Some(calibration) = &mut calibration {
+                    calibration.abort("the lane's writer fell silent and the device was stopped");
+                }
+                context.motion.stop(&context, "stop on a lapsed lane");
+            }
+        }
+        if let Some(calibration) = &mut calibration {
+            let outcome = calibration.step(&Gate {
+                generation,
+                daemon_present: context.daemon_present.load(Ordering::Relaxed),
+                lane_holder: lane.as_ref().and_then(LaneRuntime::granted_to),
+                provider: &context.provider,
+                runtime: &context.runtime,
+                finished: &finished,
+            });
+            if outcome.stop {
+                context
+                    .motion
+                    .stop(&context, "stop after a moving calibration ended");
+            }
+        }
+        let calibrating = calibration
+            .as_ref()
+            .is_some_and(CalibrationRuntime::running);
+        receive_joints(open, &context, generation, lane.as_ref(), calibrating);
         receive_commands(
             open,
             &context,
@@ -676,6 +849,8 @@ fn run_ports(
             &mut seqs,
             &mut commands,
             &mut next_request_id,
+            lane.as_mut(),
+            calibration.as_mut(),
         );
         receive_faults(open, &context, &mut seqs, &mut faults, &mut next_request_id);
         if now >= next_backing_check {
@@ -688,6 +863,12 @@ fn run_ports(
                      another process (systemd-logind RemoveIPC removes an account's segments when \
                      its last login session ends); opening the services again"
                 );
+                if let Some(lane) = &mut lane {
+                    lane.close_ports();
+                }
+                if let Some(calibration) = &mut calibration {
+                    calibration.close_ports();
+                }
                 backing::abandon(ports.take());
                 next_reopen = now;
             }
@@ -767,7 +948,14 @@ fn send_outbound(
     }
 }
 
-fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, now: Instant) {
+fn receive_control(
+    ports: &Ports,
+    context: &PortContext,
+    daemon: &mut Daemon,
+    mut lane: Option<&mut LaneRuntime>,
+    mut calibration: Option<&mut CalibrationRuntime>,
+    now: Instant,
+) {
     loop {
         let sample = match ports.control.receive() {
             Ok(Some(sample)) => sample,
@@ -796,12 +984,15 @@ fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, no
         }
         if control.stop_generation > daemon.stop_generation {
             daemon.stop_generation = control.stop_generation;
-            let provider = Arc::clone(&context.provider);
-            context.runtime.spawn(async move {
-                if let Err(error) = provider.stop().await {
-                    warn!(%error, "stop on the daemon's stop generation failed");
-                }
-            });
+            if let Some(lane) = lane.as_deref_mut() {
+                lane.stop();
+            }
+            if let Some(calibration) = calibration.as_deref_mut() {
+                calibration.abort("a stop arrived");
+            }
+            context
+                .motion
+                .stop(context, "stop on the daemon's stop generation");
         }
     }
     let present = daemon
@@ -815,7 +1006,13 @@ fn receive_control(ports: &Ports, context: &PortContext, daemon: &mut Daemon, no
     }
 }
 
-fn receive_joints(ports: &Ports, context: &PortContext, generation: u64) {
+fn receive_joints(
+    ports: &Ports,
+    context: &PortContext,
+    generation: u64,
+    lane: Option<&LaneRuntime>,
+    calibrating: bool,
+) {
     let mut newest = None;
     loop {
         match ports.joints.receive() {
@@ -833,6 +1030,17 @@ fn receive_joints(ports: &Ports, context: &PortContext, generation: u64) {
     let Some(targets) = newest else {
         return;
     };
+    if calibrating {
+        debug!("the daemon's joint targets dropped: a calibration run has the device");
+        return;
+    }
+    if let Some(holder) = lane.and_then(LaneRuntime::granted_to) {
+        debug!(
+            holder,
+            "the daemon's joint targets dropped: the side's lane is granted"
+        );
+        return;
+    }
     let age_ns = clock::monotonic_ns().saturating_sub(targets.issued_mono_ns);
     if targets.target_instance_id != context.instance_id
         || targets.descriptor_generation != generation
@@ -843,10 +1051,13 @@ fn receive_joints(ports: &Ports, context: &PortContext, generation: u64) {
     } else if let Err(error) = check_joints(&context.descriptor, &targets.targets) {
         warn!(%error, "joint targets refused");
     } else {
-        context.joints.send_replace(Some(targets));
+        context.motion.drive(targets);
     }
 }
 
+// The command path reads both siblings of the contract: the lane's grant
+// and the calibration's run each refuse a `set`, and a stop ends both.
+#[allow(clippy::too_many_arguments)]
 fn receive_commands(
     ports: &Ports,
     context: &PortContext,
@@ -854,6 +1065,8 @@ fn receive_commands(
     seqs: &mut Seqs,
     parked: &mut HashMap<u64, CommandRequest>,
     next_id: &mut u64,
+    mut lane: Option<&mut LaneRuntime>,
+    mut calibration: Option<&mut CalibrationRuntime>,
 ) {
     loop {
         let request = match ports.command.receive() {
@@ -864,8 +1077,26 @@ fn receive_commands(
                 break;
             }
         };
-        let outcome = match triage(context, generation, request.payload()) {
+        let granted_to = lane.as_deref().and_then(LaneRuntime::granted_to);
+        let calibrating = calibration
+            .as_deref()
+            .is_some_and(CalibrationRuntime::running);
+        let outcome = match triage(
+            context,
+            generation,
+            request.payload(),
+            granted_to,
+            calibrating,
+        ) {
             Triage::Run(set) => {
+                if set.is_none() {
+                    if let Some(lane) = lane.as_deref_mut() {
+                        lane.stop();
+                    }
+                    if let Some(calibration) = calibration.as_deref_mut() {
+                        calibration.abort("a stop arrived");
+                    }
+                }
                 dispatch_command(context, parked, next_id, request, set);
                 continue;
             }
@@ -889,7 +1120,13 @@ enum Triage {
     Answer(CommandOutcome),
 }
 
-fn triage(context: &PortContext, generation: u64, message: &wire::CommandRequest) -> Triage {
+fn triage(
+    context: &PortContext,
+    generation: u64,
+    message: &wire::CommandRequest,
+    granted_to: Option<String>,
+    calibrating: bool,
+) -> Triage {
     let stale =
         |message: &str| Triage::Answer(Err(ProviderError::new(ErrorKind::StaleTarget, message)));
     let envelope = match CommandEnvelope::from_wire(message) {
@@ -916,6 +1153,23 @@ fn triage(context: &PortContext, generation: u64, message: &wire::CommandRequest
     if clock::monotonic_ns() > envelope.start_by_mono_ns {
         return stale("the request arrived after its start deadline");
     }
+    if let Some(holder) = granted_to {
+        // The openness command and the lane never drive the device at once
+        // (`end_effector_lane.shm/1` §5 rule 7).
+        return Triage::Answer(Err(ProviderError::new(
+            ErrorKind::Refused,
+            format!(
+                "the side's joints lane is granted to {holder}; a set waits until the lane is \
+                 released"
+            ),
+        )));
+    }
+    if calibrating {
+        return Triage::Answer(Err(ProviderError::new(
+            ErrorKind::Refused,
+            "a calibration run has the device; a set waits until it ends or is aborted",
+        )));
+    }
     match check_set(&context.descriptor, &set) {
         Ok(()) => Triage::Run(Some(set)),
         Err(error) => Triage::Answer(Err(error)),
@@ -936,10 +1190,14 @@ fn dispatch_command(
     let provider = Arc::clone(&context.provider);
     let outbound = context.outbound.clone();
     let settled = Arc::clone(&context.settled);
+    let motion = context.motion.clone();
+    if set.is_none() {
+        motion.void();
+    }
     context.runtime.spawn(async move {
         let outcome = match set {
             Some(set) => provider.set(set).await,
-            None => provider.stop().await,
+            None => motion.stopping(provider.stop()).await,
         };
         settled.fetch_add(1, Ordering::AcqRel);
         let _ = outbound.send(Outbound::State(settled_state(provider.as_ref()).await));
@@ -1027,5 +1285,59 @@ fn receive_faults(
                 warn!(?error, "fault response send failed");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TestProvider;
+
+    fn targets(value: f64) -> JointTargets {
+        JointTargets {
+            target_instance_id: 1,
+            descriptor_generation: 1,
+            issued_mono_ns: 0,
+            timestamp_us: 0,
+            targets: vec![value],
+        }
+    }
+
+    /// A stop voids every target not yet applied: the one in flight returns
+    /// before the stop runs, the one waiting behind it is never applied, and
+    /// a target handed over after the stop drives again.
+    #[tokio::test]
+    async fn no_joint_target_is_applied_after_a_stop_that_followed_it() {
+        let provider = TestProvider::default();
+        let record = provider.record();
+        record.joints_ms.store(100, Ordering::Relaxed);
+        let provider: Arc<dyn Provider> = Arc::new(provider);
+        let (motion, receiver) = Motion::new();
+        let driver = tokio::spawn(drive_joints(
+            Arc::clone(&provider),
+            motion.clone(),
+            receiver,
+        ));
+
+        motion.drive(targets(0.7));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        motion.drive(targets(0.3));
+        // As the port thread does: void at once, stop under the turn.
+        motion.void();
+        motion.stopping(provider.stop()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            *record.motions.lock().unwrap(),
+            ["joints 0.7", "stop"],
+            "the call in flight finished first, the waiting target was dropped"
+        );
+
+        motion.drive(targets(0.5));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            record.motions.lock().unwrap().last().map(String::as_str),
+            Some("joints 0.5")
+        );
+        driver.abort();
     }
 }

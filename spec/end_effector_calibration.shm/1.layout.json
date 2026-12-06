@@ -1,0 +1,274 @@
+{
+  "byte_order": "little",
+  "codes": {
+    "ops": {
+      "abort": 2,
+      "start": 1
+    },
+    "states": {
+      "aborted": 4,
+      "failed": 3,
+      "idle": 0,
+      "running": 1,
+      "succeeded": 2
+    },
+    "statuses": {
+      "device": 4,
+      "invalid": 7,
+      "ok": 0,
+      "refused": 1,
+      "stale_target": 6,
+      "timeout": 5,
+      "unavailable": 3,
+      "unprocessable": 2
+    }
+  },
+  "contract": "end_effector_calibration.shm/1",
+  "default_services": "omakase/ee/<side>/{calibration,calibration_request}",
+  "iceoryx2": "0.9.3",
+  "limits": {
+    "MAX_DURATION_MS": 600000,
+    "MAX_LABEL_BYTES": 128,
+    "MAX_PROCEDURES": 16,
+    "MAX_PROCEDURE_ID_BYTES": 32,
+    "MAX_RUN_MESSAGE_BYTES": 256,
+    "MAX_STEPS": 8,
+    "MAX_STEP_BYTES": 512,
+    "MESSAGE_LEN": 256,
+    "MIN_DURATION_MS": 100,
+    "PROCEDURES_LEN": 8192,
+    "PROCEDURE_LEN": 64,
+    "RUN_LEN": 4096
+  },
+  "messages": [
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "schema_version",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "state",
+          "offset": 4,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "instance_id",
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "seq",
+          "offset": 16,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mono_ns",
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "descriptor_generation",
+          "offset": 32,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "run_id",
+          "offset": 40,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "procedures_len",
+          "offset": 48,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "run_len",
+          "offset": 52,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "procedures",
+          "offset": 56,
+          "size": 8192,
+          "type": "u8[8192]"
+        },
+        {
+          "name": "run",
+          "offset": 8248,
+          "size": 4096,
+          "type": "u8[4096]"
+        }
+      ],
+      "name": "Report",
+      "size": 12344,
+      "type_name": "omakase_eecal_v1_Report"
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "schema_version",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "op",
+          "offset": 4,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "instance_id",
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "seq",
+          "offset": 16,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mono_ns",
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "target_instance_id",
+          "offset": 32,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "descriptor_generation",
+          "offset": 40,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "start_by_mono_ns",
+          "offset": 48,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "run_id",
+          "offset": 56,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "procedure",
+          "offset": 64,
+          "size": 64,
+          "type": "u8[64]"
+        }
+      ],
+      "name": "Request",
+      "size": 128,
+      "type_name": "omakase_eecal_v1_Request"
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "schema_version",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "status",
+          "offset": 4,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "name": "instance_id",
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "seq",
+          "offset": 16,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "mono_ns",
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "run_id",
+          "offset": 32,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "name": "message",
+          "offset": 40,
+          "size": 256,
+          "type": "u8[256]"
+        }
+      ],
+      "name": "Response",
+      "size": 296,
+      "type_name": "omakase_eecal_v1_Response"
+    }
+  ],
+  "root": "the root and prefix of end_effector.shm/1",
+  "schema_version": 1,
+  "services": [
+    {
+      "enable_safe_overflow": true,
+      "history_size": 1,
+      "max_publishers": 1,
+      "max_subscribers": 4,
+      "pattern": "publish_subscribe",
+      "payload": "Report",
+      "publisher": "provider",
+      "subscriber": "daemon",
+      "subscriber_max_buffer_size": 2,
+      "suffix": "calibration"
+    },
+    {
+      "client": "daemon",
+      "enable_safe_overflow_for_requests": false,
+      "enable_safe_overflow_for_responses": false,
+      "max_active_requests_per_client": 4,
+      "max_clients": 2,
+      "max_response_buffer_size": 2,
+      "max_servers": 1,
+      "pattern": "request_response",
+      "request": "Request",
+      "response": "Response",
+      "server": "provider",
+      "suffix": "calibration_request"
+    }
+  ],
+  "timing_ms": {
+    "ANSWER_TIMEOUT_MS": 2000,
+    "CONTROL_ABSENT_MS": 500,
+    "REPORT_PERIOD_MS": 500,
+    "REPORT_STALE_MS": 1500,
+    "START_DEADLINE_MS": 250
+  }
+}

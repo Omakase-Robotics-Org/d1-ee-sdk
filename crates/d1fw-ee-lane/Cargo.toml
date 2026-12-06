@@ -1,0 +1,30 @@
+[package]
+name = "d1fw-ee-lane"
+description = "D1 firmware: the end_effector_lane.shm/1 contract — a direct, grant-gated command lane from one writer to an end-effector provider: the lane frame and its sender, the provider's gate, and the daemon's grant control over iceoryx2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["shm"]
+# The iceoryx2 side: the offer, control and echo messages and their
+# services. A lane writer (the frame and the sender) needs none of it.
+shm = ["dep:iceoryx2"]
+
+# No other crate of this repository: d1-firmwared takes this crate while its
+# end_effector.shm/1 crates stay pinned to an older release, and a lane
+# writer takes it without iceoryx2.
+[dependencies]
+iceoryx2 = { workspace = true, optional = true }
+rustix.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+tempfile.workspace = true

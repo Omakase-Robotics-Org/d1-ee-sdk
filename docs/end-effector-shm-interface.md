@@ -349,6 +349,10 @@ pub trait Provider: Send + Sync + 'static {
     async fn registers(&self, ids: Option<Vec<String>>) -> Result<Registers, ProviderError>; // default: refused
     fn ticks(&self) -> Option<watch::Receiver<Tick>>;                           // default: none
     fn daemon_presence(&self, present: bool);                                   // default: nothing
+    fn calibration_procedures(&self) -> Vec<CalibrationProcedure>;             // default: none
+    fn calibration_ready(&self, procedure: &str) -> Result<(), ProviderError>; // default: ready
+    async fn calibrate(&self, procedure: &str, progress: CalibrationProgress)
+        -> Result<serde_json::Value, ProviderError>;                           // default: refused
 }
 ```
 
@@ -365,6 +369,31 @@ error as its fault). Dropping the returned handle closes every port before
 it returns, so a provider can be restarted inside one process.
 
 `FlangeBus` is the provider's side of the flange relay (above).
+
+### Calibration procedures (`end_effector_calibration.shm/1`)
+
+A provider that has calibration procedures declares them in
+`calibration_procedures`: an id, an English (and optionally Japanese) label
+and steps for the operator, whether the procedure moves the device
+(`moves`), whether the device must be free of any object (`needs_free`),
+and a bound on its duration (`max_duration_ms`). The SDK publishes the
+declaration on the side's `calibration` topic and serves the
+`calibration_request` service; the daemon starts and aborts runs there on an
+operator's behalf (`POST` and `DELETE /v1/end_effectors/{side}/calibration`
+on d1-firmwared). The SDK applies the contract's rules before and around the
+provider: the instance, generation and start-deadline checks; refusing a
+start while a run stands or the lane is granted; `calibration_ready` as the
+provider's own last word before the start is answered; one run at a time,
+reported at start, every 500 ms and on every change; refusing the daemon's
+`set` and dropping its `joints` and the lane's targets while a run stands;
+and aborting the run, by dropping the `calibrate` future, on an abort
+request, on every stop (a rise of the stop generation, a `stop` verb, a
+soft kill), when the daemon is absent, and when the run outlives its bound.
+An aborted procedure that `moves` is followed by `Provider::stop`.
+`calibrate` must therefore be safe to cancel at any await point. The
+calibration data the run produces stays with the provider; the run's
+`result` is a short JSON summary for the operator. The full rules are
+`spec/end_effector_calibration.shm/1.md`.
 
 The grip-force convention (spec §9) is `FORCE_PERCENT` and `GRIP_FORCE`
 (the keys), `force_percent` (the parse of a `set`, which `check_set` also
@@ -408,6 +437,11 @@ relay's gates; `Host::latch` raises the soft-kill latch and
   declaration, answer every verb it declares, turn unavailable for want of
   a heartbeat when killed with SIGKILL, be taken back when restarted, and
   exit 0 on SIGTERM.
+- `CalibrationDaemon` reads a side's calibration report and sends start
+  and abort requests the way the daemon does; `conformance::calibration`
+  drives a provider through the calibration contract: unknown procedures,
+  a stale instance or deadline, a second start, a `set` during a run, an
+  abort, and a stop that aborts.
 - `d1-ee-test-provider` serves `TestProvider` as a process, for a host-side
   check that needs a provider to talk to.
 

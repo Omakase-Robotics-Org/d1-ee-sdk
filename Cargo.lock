@@ -315,6 +315,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "d1fw-ee-calibration"
+version = "0.3.1"
+dependencies = [
+ "iceoryx2",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "d1fw-ee-hand"
 version = "0.3.1"
 dependencies = [
@@ -337,14 +349,29 @@ version = "0.3.1"
 dependencies = [
  "clap",
  "d1fw-canfd",
+ "d1fw-ee-calibration",
+ "d1fw-ee-lane",
  "d1fw-ee-provider",
  "d1fw-ee-shm-contract",
  "iceoryx2",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "d1fw-ee-lane"
+version = "0.3.1"
+dependencies = [
+ "iceoryx2",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -365,6 +392,8 @@ name = "d1fw-ee-provider"
 version = "0.3.1"
 dependencies = [
  "async-trait",
+ "d1fw-ee-calibration",
+ "d1fw-ee-lane",
  "d1fw-ee-provider",
  "d1fw-ee-shm-contract",
  "iceoryx2",

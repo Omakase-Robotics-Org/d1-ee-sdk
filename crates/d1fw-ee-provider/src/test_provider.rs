@@ -10,8 +10,9 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use crate::{
-    Capabilities, Descriptor, Detail, ErrorKind, FaultClear, ForceSensing, GripPreset, Joint,
-    JointUnit, Provider, ProviderError, Register, Registers, SetCommand, State, Tick, Tool,
+    CalibrationProcedure, CalibrationProgress, CalibrationText, Capabilities, Descriptor, Detail,
+    ErrorKind, FaultClear, ForceSensing, GripPreset, Joint, JointUnit, Provider, ProviderError,
+    Register, Registers, SetCommand, State, Tick, Tool,
 };
 
 /// The detail schema id [`TestProvider`] declares; no consumer decodes it.
@@ -56,6 +57,19 @@ pub struct TestRecord {
     pub fail_next_set: Mutex<Option<ProviderError>>,
     /// How long a `set` with `wait` takes, milliseconds.
     pub stroke_ms: AtomicU64,
+    /// How long a `joints` call takes before it moves the jaw, milliseconds.
+    pub joints_ms: AtomicU64,
+    /// Every `joints` and `stop` as it completed, in that order: `joints`
+    /// with its first target, or `stop`; and `calibrate <id>` as a
+    /// calibration run started.
+    pub motions: Mutex<Vec<String>>,
+    /// How long a calibration run takes, milliseconds (0: it ends at once).
+    pub calibrate_ms: AtomicU64,
+    /// The refusal the next calibration start answers with, settable by a
+    /// test.
+    pub refuse_next_calibration: Mutex<Option<ProviderError>>,
+    /// How many calibration runs ran to their end.
+    pub calibrations_done: AtomicUsize,
     /// The jaw position, radians.
     position: Mutex<f64>,
 }
@@ -82,7 +96,51 @@ impl Default for TestProvider {
     }
 }
 
+fn text(en: &str, ja: &str) -> CalibrationText {
+    [
+        ("en".to_owned(), en.to_owned()),
+        ("ja".to_owned(), ja.to_owned()),
+    ]
+    .into_iter()
+    .collect()
+}
+
 impl TestProvider {
+    /// The calibration procedures every [`TestProvider`] declares: `hold`
+    /// (the jaw held still by the operator; it does not move) and `sweep`
+    /// (the provider opens and closes the jaw; it moves). Each takes
+    /// [`TestRecord::calibrate_ms`].
+    #[must_use]
+    pub fn calibration() -> Vec<CalibrationProcedure> {
+        vec![
+            CalibrationProcedure {
+                id: "hold".to_owned(),
+                label: text("Hold still", "静止"),
+                steps: vec![text(
+                    "Let go of the jaw and keep it still.",
+                    "ジョーから手を離し、静止させてください。",
+                )],
+                moves: false,
+                needs_free: true,
+                max_duration_ms: 2000,
+            },
+            CalibrationProcedure {
+                id: "sweep".to_owned(),
+                label: text("Sweep", "スイープ"),
+                steps: vec![
+                    text("Keep clear of the jaw.", "ジョーから離れてください。"),
+                    text(
+                        "Wait for the jaw to open and close.",
+                        "ジョーの開閉を待ってください。",
+                    ),
+                ],
+                moves: true,
+                needs_free: true,
+                max_duration_ms: 3000,
+            },
+        ]
+    }
+
     /// The declaration [`TestProvider::default`] serves: openness, joints,
     /// stroke completion, the three presets, `torque_nm`, an `extra` key
     /// `speed`, fault clear, registers, ticks, joint velocities, a 200 Hz
@@ -177,6 +235,15 @@ impl Provider for TestProvider {
 
     async fn joints(&self, targets: Vec<f64>, timestamp_us: u64) -> Result<(), ProviderError> {
         let position = targets.first().copied().unwrap_or(OPEN_RAD);
+        let delay = self.record.joints_ms.load(Ordering::Relaxed);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        self.record
+            .motions
+            .lock()
+            .expect("lock")
+            .push(format!("joints {position}"));
         self.record
             .joints
             .lock()
@@ -206,6 +273,11 @@ impl Provider for TestProvider {
 
     async fn stop(&self) -> Result<(), ProviderError> {
         self.record.stops.fetch_add(1, Ordering::Relaxed);
+        self.record
+            .motions
+            .lock()
+            .expect("lock")
+            .push("stop".to_owned());
         Ok(())
     }
 
@@ -252,5 +324,47 @@ impl Provider for TestProvider {
 
     fn daemon_presence(&self, present: bool) {
         self.record.presence.lock().expect("lock").push(present);
+    }
+
+    fn calibration_procedures(&self) -> Vec<CalibrationProcedure> {
+        Self::calibration()
+    }
+
+    fn calibration_ready(&self, procedure: &str) -> Result<(), ProviderError> {
+        let _ = procedure;
+        match self
+            .record
+            .refuse_next_calibration
+            .lock()
+            .expect("lock")
+            .take()
+        {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    async fn calibrate(
+        &self,
+        procedure: &str,
+        progress: CalibrationProgress,
+    ) -> Result<serde_json::Value, ProviderError> {
+        self.record
+            .motions
+            .lock()
+            .expect("lock")
+            .push(format!("calibrate {procedure}"));
+        let total = self.record.calibrate_ms.load(Ordering::Relaxed);
+        let ticks = total.div_ceil(10);
+        progress.step(0);
+        for tick in 0..ticks {
+            #[expect(clippy::cast_precision_loss, reason = "a small tick count")]
+            progress.progress(tick as f64 / ticks as f64);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.record
+            .calibrations_done
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(json!({ "procedure": procedure, "position_rad": self.record.position() }))
     }
 }

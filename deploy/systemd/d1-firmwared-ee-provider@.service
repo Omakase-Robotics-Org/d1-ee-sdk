@@ -58,6 +58,9 @@ RestartSec=1s
 # PrivateUsers would each separate this process's /dev/shm or account from
 # the daemon's, so none of them is set.
 ReadWritePaths=/run/d1-firmwared
+# The direct command lane's socket (spec/end_effector_lane.shm/1.md §2.2),
+# for a provider that offers one; `-`: the directory may not exist.
+ReadWritePaths=-/run/d1-ee-lane
 ProtectSystem=strict
 ProtectHome=read-only
 NoNewPrivileges=true
