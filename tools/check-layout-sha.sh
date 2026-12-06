@@ -57,4 +57,18 @@ elif [[ "$lane_pinned" != "$lane_actual" ]]; then
 else
   echo "ok   spec/end_effector_lane.shm/1.layout.json $lane_actual"
 fi
+# The calibration contract pins its layout as CALIBRATION_LAYOUT_SHA256, on
+# the line after the declaration.
+cal_source=crates/d1fw-ee-calibration/src/layout.rs
+cal_pinned=$(sed -n '/^pub const CALIBRATION_LAYOUT_SHA256: &str =$/{n;s/^ *"\([0-9a-f]\{64\}\)";$/\1/p}' "$cal_source")
+cal_actual=$(sha256sum spec/end_effector_calibration.shm/1.layout.json | cut -d' ' -f1)
+if [[ -z "$cal_pinned" ]]; then
+  echo "FAIL $cal_source pins no CALIBRATION_LAYOUT_SHA256"
+  status=1
+elif [[ "$cal_pinned" != "$cal_actual" ]]; then
+  echo "FAIL spec/end_effector_calibration.shm/1.layout.json sha256 $cal_actual, $cal_source pins $cal_pinned"
+  status=1
+else
+  echo "ok   spec/end_effector_calibration.shm/1.layout.json $cal_actual"
+fi
 exit "$status"

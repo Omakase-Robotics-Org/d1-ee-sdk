@@ -8,6 +8,28 @@ versions follow `0.x` SemVer (README, "Versions").
 
 ### Added
 
+- `end_effector_calibration.shm/1`, a sibling contract for calibration
+  procedures: a provider declares the procedures it can run (id, label and
+  steps in English and optionally Japanese, whether it moves the device,
+  whether the device must be free, a bound on its duration) on the topic
+  `<base>/calibration`, and d1-firmwared starts and aborts runs on the
+  request-response service `<base>/calibration_request` and reads each run's
+  progress, step, message and result from the topic. The calibration data
+  stays with the provider. The text is
+  `spec/end_effector_calibration.shm/1.md`, the layout is pinned in
+  `spec/end_effector_calibration.shm/1.layout.json`, and the crate
+  `d1fw-ee-calibration` holds the wire, the documents and the ports.
+- `Provider::calibration_procedures`, `Provider::calibration_ready` and
+  `Provider::calibrate` (with `CalibrationProgress`): `serve` publishes the
+  declaration and the run, answers start and abort, refuses `set` and drops
+  joint and lane targets while a run stands, and aborts the run on an
+  abort, on every stop, on the daemon's absence and past its bound; an
+  aborted procedure that moves the device is followed by `stop`.
+- `d1fw-ee-harness`: `CalibrationDaemon` and `conformance::calibration`;
+  `TestProvider` declares two procedures (`hold`, `sweep`) and
+  `TestRecord::calibrate_ms`, `refuse_next_calibration` and
+  `calibrations_done` steer and observe them.
+- `tools/check-layout-sha.sh` checks the calibration layout's pin.
 - `end_effector_lane.shm/1`, a sibling contract for a direct high-rate
   command lane: a writer granted a side's lane by d1-firmwared sends joint
   targets as 320-byte datagrams to the provider's AF_UNIX socket, and the

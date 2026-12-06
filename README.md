@@ -12,9 +12,11 @@ and ships none of them.
 | `spec/end_effector.shm/1.md`, `1.layout.json` | the end-effector contract: services, messages, byte layout, the rules a provider must follow, what the daemon does |
 | `spec/flange_bus.shm/1.md`, `1.layout.json` | the flange relay: the arm's end-module CAN channel, relayed by the daemon to a side's provider |
 | `spec/end_effector_lane.shm/1.md`, `1.layout.json` | the direct command lane: a writer the daemon grants a side's lane to sends joint targets straight to the provider's socket, under the daemon's grant, kill latch and stop generation |
+| `spec/end_effector_calibration.shm/1.md`, `1.layout.json` | calibration procedures: a provider declares the procedures it can run, the daemon starts and aborts them on an operator's request, and the provider reports progress and the result; the calibration data stays with the provider |
 | `crates/d1fw-ee-shm-contract` | both contracts in Rust: names, messages, validation, iceoryx2 settings, the layout documents and their SHA-256 pins |
 | `crates/d1fw-canfd` | the CAN FD frame, the frame kinds (`motion`, `read`, `stop`) and the synchronous bus seam a device driver is written against |
 | `crates/d1fw-ee-lane` | the lane contract in Rust: the datagram, the provider's gate, the control, offer and echo messages, a sender, the layout document and its SHA-256 pin |
+| `crates/d1fw-ee-calibration` | the calibration contract in Rust: the report, request and response messages, the procedure and run documents, the iceoryx2 ports of both sides, the layout document and its SHA-256 pin |
 | `crates/d1fw-ee-provider` | the provider SDK: `Provider`, `serve`, `FlangeBus`, the unit and packaging conventions (`unit`), `TestProvider` (feature `test-support`) |
 | `crates/d1fw-ee-hand` | what a multi-finger hand provider is built from: the serialized link, the `hand.state/1` detail and its JSON Schema, the relayed channel as a bus, a simulated device, the provider process |
 | `crates/d1fw-ee-harness` | the daemon's side of both contracts for a provider's tests (`Host`), frame recording and golden comparison, the lifecycle conformance run, and `d1-ee-test-provider` |

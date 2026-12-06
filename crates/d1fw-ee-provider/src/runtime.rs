@@ -40,6 +40,7 @@ use tracing::{debug, info, warn};
 use crate::{
     Provider,
     backing::{self, Backing},
+    calibration::{CalibrationRuntime, Finished, Gate},
     check_joints, check_set,
     lane::{LaneOptions, LaneRuntime},
 };
@@ -225,6 +226,11 @@ pub async fn serve(
     if let Some(lane) = &options.lane {
         lane.validate(&descriptor)?;
     }
+    let procedures = provider.calibration_procedures();
+    if !procedures.is_empty() {
+        d1fw_ee_calibration::model::check_procedures(&procedures)
+            .map_err(|error| ContractError::Invalid(error.to_string()))?;
+    }
     let instance_id = model::new_instance_id();
     descriptor.to_wire(1, model::header(instance_id, 1))?;
 
@@ -249,6 +255,7 @@ pub async fn serve(
             outbound: outbound.clone(),
             motion: motion.clone(),
             settled: Arc::clone(&settled),
+            procedures,
         };
         std::thread::Builder::new()
             .name("ee-provider-ports".to_owned())
@@ -444,6 +451,8 @@ struct PortContext {
     motion: Motion,
     /// Counts the commands that completed; see [`read_states`].
     settled: Arc<AtomicU64>,
+    /// The calibration procedures the provider declares (checked).
+    procedures: Vec<d1fw_ee_calibration::model::Procedure>,
 }
 
 type CommandServer = Server<Ipc, wire::CommandRequest, (), wire::CommandResponse, ()>;
@@ -641,10 +650,20 @@ fn run_ports(
         },
         None => None,
     };
+    let mut calibration =
+        CalibrationRuntime::new(std::mem::take(&mut context.procedures), context.instance_id);
+    let (finished, finished_runs) = mpsc::channel::<Finished>();
     let mut ports = match Ports::open(&context.options) {
         Ok(ports) => {
             if let Some(lane) = &mut lane
                 && let Err(error) = lane.open_ports(&ports._node, context.options.names.base())
+            {
+                let _ = ready.send(Err(error));
+                return;
+            }
+            if let Some(calibration) = &mut calibration
+                && let Err(error) =
+                    calibration.open_ports(&ports._node, context.options.names.base())
             {
                 let _ = ready.send(Err(error));
                 return;
@@ -714,6 +733,9 @@ fn run_ports(
                     if let Some(lane) = &mut lane {
                         lane.open_ports(&reopened._node, context.options.names.base())?;
                     }
+                    if let Some(calibration) = &mut calibration {
+                        calibration.open_ports(&reopened._node, context.options.names.base())?;
+                    }
                     Ok(reopened)
                 });
                 match reopened {
@@ -769,17 +791,57 @@ fn run_ports(
             }
         }
 
-        receive_control(open, &context, &mut daemon, lane.as_mut(), now);
+        while let Ok(run) = finished_runs.try_recv() {
+            if let Some(calibration) = &mut calibration {
+                calibration.finish(run);
+            }
+        }
+        receive_control(
+            open,
+            &context,
+            &mut daemon,
+            lane.as_mut(),
+            calibration.as_mut(),
+            now,
+        );
+        let calibrating = calibration
+            .as_ref()
+            .is_some_and(CalibrationRuntime::running);
         if let Some(lane) = &mut lane {
             let outcome = lane.step(generation);
             if let Some(targets) = outcome.deliver {
-                context.motion.drive(targets);
+                if calibrating {
+                    debug!("lane targets dropped: a calibration run has the device");
+                } else {
+                    context.motion.drive(targets);
+                }
             }
             if outcome.stop {
+                if let Some(calibration) = &mut calibration {
+                    calibration.abort("the lane's writer fell silent and the device was stopped");
+                }
                 context.motion.stop(&context, "stop on a lapsed lane");
             }
         }
-        receive_joints(open, &context, generation, lane.as_ref());
+        if let Some(calibration) = &mut calibration {
+            let outcome = calibration.step(&Gate {
+                generation,
+                daemon_present: context.daemon_present.load(Ordering::Relaxed),
+                lane_holder: lane.as_ref().and_then(LaneRuntime::granted_to),
+                provider: &context.provider,
+                runtime: &context.runtime,
+                finished: &finished,
+            });
+            if outcome.stop {
+                context
+                    .motion
+                    .stop(&context, "stop after a moving calibration ended");
+            }
+        }
+        let calibrating = calibration
+            .as_ref()
+            .is_some_and(CalibrationRuntime::running);
+        receive_joints(open, &context, generation, lane.as_ref(), calibrating);
         receive_commands(
             open,
             &context,
@@ -788,6 +850,7 @@ fn run_ports(
             &mut commands,
             &mut next_request_id,
             lane.as_mut(),
+            calibration.as_mut(),
         );
         receive_faults(open, &context, &mut seqs, &mut faults, &mut next_request_id);
         if now >= next_backing_check {
@@ -802,6 +865,9 @@ fn run_ports(
                 );
                 if let Some(lane) = &mut lane {
                     lane.close_ports();
+                }
+                if let Some(calibration) = &mut calibration {
+                    calibration.close_ports();
                 }
                 backing::abandon(ports.take());
                 next_reopen = now;
@@ -887,6 +953,7 @@ fn receive_control(
     context: &PortContext,
     daemon: &mut Daemon,
     mut lane: Option<&mut LaneRuntime>,
+    mut calibration: Option<&mut CalibrationRuntime>,
     now: Instant,
 ) {
     loop {
@@ -920,6 +987,9 @@ fn receive_control(
             if let Some(lane) = lane.as_deref_mut() {
                 lane.stop();
             }
+            if let Some(calibration) = calibration.as_deref_mut() {
+                calibration.abort("a stop arrived");
+            }
             context
                 .motion
                 .stop(context, "stop on the daemon's stop generation");
@@ -941,6 +1011,7 @@ fn receive_joints(
     context: &PortContext,
     generation: u64,
     lane: Option<&LaneRuntime>,
+    calibrating: bool,
 ) {
     let mut newest = None;
     loop {
@@ -959,6 +1030,10 @@ fn receive_joints(
     let Some(targets) = newest else {
         return;
     };
+    if calibrating {
+        debug!("the daemon's joint targets dropped: a calibration run has the device");
+        return;
+    }
     if let Some(holder) = lane.and_then(LaneRuntime::granted_to) {
         debug!(
             holder,
@@ -980,6 +1055,9 @@ fn receive_joints(
     }
 }
 
+// The command path reads both siblings of the contract: the lane's grant
+// and the calibration's run each refuse a `set`, and a stop ends both.
+#[allow(clippy::too_many_arguments)]
 fn receive_commands(
     ports: &Ports,
     context: &PortContext,
@@ -988,6 +1066,7 @@ fn receive_commands(
     parked: &mut HashMap<u64, CommandRequest>,
     next_id: &mut u64,
     mut lane: Option<&mut LaneRuntime>,
+    mut calibration: Option<&mut CalibrationRuntime>,
 ) {
     loop {
         let request = match ports.command.receive() {
@@ -999,12 +1078,24 @@ fn receive_commands(
             }
         };
         let granted_to = lane.as_deref().and_then(LaneRuntime::granted_to);
-        let outcome = match triage(context, generation, request.payload(), granted_to) {
+        let calibrating = calibration
+            .as_deref()
+            .is_some_and(CalibrationRuntime::running);
+        let outcome = match triage(
+            context,
+            generation,
+            request.payload(),
+            granted_to,
+            calibrating,
+        ) {
             Triage::Run(set) => {
-                if set.is_none()
-                    && let Some(lane) = lane.as_deref_mut()
-                {
-                    lane.stop();
+                if set.is_none() {
+                    if let Some(lane) = lane.as_deref_mut() {
+                        lane.stop();
+                    }
+                    if let Some(calibration) = calibration.as_deref_mut() {
+                        calibration.abort("a stop arrived");
+                    }
                 }
                 dispatch_command(context, parked, next_id, request, set);
                 continue;
@@ -1034,6 +1125,7 @@ fn triage(
     generation: u64,
     message: &wire::CommandRequest,
     granted_to: Option<String>,
+    calibrating: bool,
 ) -> Triage {
     let stale =
         |message: &str| Triage::Answer(Err(ProviderError::new(ErrorKind::StaleTarget, message)));
@@ -1070,6 +1162,12 @@ fn triage(
                 "the side's joints lane is granted to {holder}; a set waits until the lane is \
                  released"
             ),
+        )));
+    }
+    if calibrating {
+        return Triage::Answer(Err(ProviderError::new(
+            ErrorKind::Refused,
+            "a calibration run has the device; a set waits until it ends or is aborted",
         )));
     }
     match check_set(&context.descriptor, &set) {

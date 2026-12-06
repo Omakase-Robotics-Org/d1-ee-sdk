@@ -49,10 +49,22 @@
 //! own `set` is refused and its `joints` are dropped, so the two paths never
 //! drive the device at once.
 //!
+//! A provider that returns procedures from
+//! [`Provider::calibration_procedures`] serves the sibling contract
+//! `end_effector_calibration.shm/1` as well: it reports the procedures and
+//! the newest run, and the daemon starts and aborts a run on a client's
+//! request. The SDK runs a started procedure through [`Provider::calibrate`]
+//! as a task of its own, reports its [`CalibrationProgress`], ends it on its
+//! declared bound, and drops it (ending the run `aborted`) on every stop,
+//! on an abort request and when the daemon goes away. While a run stands,
+//! the daemon's `set` is refused and its `joints` and the lane's targets are
+//! dropped: the procedure has the device.
+//!
 //! The daemon's side of the contracts is d1-firmwared's; `d1fw-ee-harness`
 //! stands it up in a provider's tests. The contracts' texts are
-//! `spec/end_effector.shm/1.md`, `spec/flange_bus.shm/1.md` and
-//! `spec/end_effector_lane.shm/1.md` at the repository root.
+//! `spec/end_effector.shm/1.md`, `spec/flange_bus.shm/1.md`,
+//! `spec/end_effector_lane.shm/1.md` and
+//! `spec/end_effector_calibration.shm/1.md` at the repository root.
 
 use std::sync::Arc;
 
@@ -72,6 +84,7 @@ pub use d1fw_ee_shm_contract::{
 use tokio::sync::watch;
 
 mod backing;
+mod calibration;
 mod flange;
 mod grip_force;
 mod lane;
@@ -81,6 +94,9 @@ mod test_provider;
 mod tool;
 pub mod unit;
 
+pub use calibration::CalibrationProgress;
+pub use d1fw_ee_calibration as calibration_contract;
+pub use d1fw_ee_calibration::model::{Procedure as CalibrationProcedure, Text as CalibrationText};
 pub use d1fw_ee_lane as lane_contract;
 pub use d1fw_ee_shm_contract::flange::{
     FlangeNames,
@@ -172,6 +188,47 @@ pub trait Provider: Send + Sync + 'static {
     /// owns the ports, so it must return at once.
     fn daemon_presence(&self, present: bool) {
         let _ = present;
+    }
+
+    /// The calibration procedures this provider declares
+    /// (`end_effector_calibration.shm/1` §4.1). Read once, when [`serve`]
+    /// starts; the default declares none, and the calibration services are
+    /// then not opened.
+    fn calibration_procedures(&self) -> Vec<CalibrationProcedure> {
+        Vec::new()
+    }
+
+    /// Whether `procedure` can start now: the device in the state it needs
+    /// (passive, not latched, nothing running of the provider's own). Called
+    /// on the thread that owns the ports before a start is answered, so it
+    /// must return at once; an error refuses the start with its kind. The
+    /// default accepts.
+    ///
+    /// # Errors
+    ///
+    /// Why the procedure cannot start now.
+    fn calibration_ready(&self, procedure: &str) -> Result<(), ProviderError> {
+        let _ = procedure;
+        Ok(())
+    }
+
+    /// Run the declared `procedure` to its end, reporting how it goes on
+    /// `progress`; the answer is a JSON object summarising what was captured
+    /// (the calibration data itself stays with the provider). The SDK drops
+    /// the future to abort the run (a stop, an abort request, the daemon
+    /// gone, the declared bound passed), so it must leave the device in a
+    /// safe state when dropped at any await point; for a procedure that
+    /// `moves`, the SDK also calls [`Self::stop`] after dropping it.
+    async fn calibrate(
+        &self,
+        procedure: &str,
+        progress: CalibrationProgress,
+    ) -> Result<serde_json::Value, ProviderError> {
+        let _ = progress;
+        Err(ProviderError::new(
+            ErrorKind::Refused,
+            format!("this provider runs no calibration procedure {procedure:?}"),
+        ))
     }
 }
 

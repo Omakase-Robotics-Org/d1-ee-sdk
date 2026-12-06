@@ -18,6 +18,7 @@ path = "src/bin/test_provider.rs"
 d1fw-canfd.workspace = true
 d1fw-ee-shm-contract.workspace = true
 d1fw-ee-lane.workspace = true
+d1fw-ee-calibration.workspace = true
 d1fw-ee-provider = { workspace = true, features = ["test-support"] }
 iceoryx2.workspace = true
 tokio.workspace = true

@@ -25,11 +25,15 @@
 //! - [`LaneDaemon`] and [`conformance::lane`] — the daemon's side of the
 //!   direct command lane (`end_effector_lane.shm/1`) and the rules every
 //!   provider that offers one must follow.
+//! - [`CalibrationDaemon`] and [`conformance::calibration`] — the daemon's
+//!   side of the calibration procedures (`end_effector_calibration.shm/1`)
+//!   and the rules every provider that declares some must follow.
 //!
 //! The `d1-ee-test-provider` binary serves the SDK's `TestProvider` (a
 //! simulated one-joint gripper) as a process, for a host-side test that
 //! needs a provider to talk to.
 
+mod calibration;
 pub mod conformance;
 mod error;
 pub mod golden;
@@ -39,6 +43,7 @@ mod process;
 mod recorder;
 mod relay;
 
+pub use calibration::CalibrationDaemon;
 pub use error::{HostError, HostErrorKind, status};
 pub use host::{Host, HostSettings, JOINTS_FUTURE_TOLERANCE_US, SetRequest};
 pub use lane::{LaneDaemon, LaneGrant};

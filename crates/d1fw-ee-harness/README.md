@@ -21,6 +21,10 @@ provider's tests, so a provider is proven without d1-firmwared or a robot:
 - `ProviderProcess` and `conformance::lifecycle`: a provider binary as a
   child process through the lifecycle every provider must follow
   (declaration, every declared verb, SIGKILL, restart, SIGTERM).
+- `CalibrationDaemon` and `conformance::calibration`: the daemon's side of
+  `end_effector_calibration.shm/1` (the report read, start and abort sent)
+  and a run through the contract's rules against a provider's declared
+  procedure.
 - `d1-ee-test-provider`: the SDK's `TestProvider` as a process.
 
 The host is a copy of the daemon's behaviour, not the daemon: a provider that

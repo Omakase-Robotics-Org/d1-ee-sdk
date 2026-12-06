@@ -1,0 +1,23 @@
+[package]
+name = "d1fw-ee-calibration"
+description = "D1 firmware: the end_effector_calibration.shm/1 contract — the calibration procedures an end-effector provider declares, and how d1-firmwared asks it to run, follow and abort one, over iceoryx2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# No other crate of this repository: d1-firmwared takes this crate while its
+# end_effector.shm/1 crates stay pinned to an older release.
+[dependencies]
+iceoryx2.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

@@ -9,6 +9,12 @@
 //! [`lane`] checks the direct command lane (`end_effector_lane.shm/1` §5)
 //! of a provider that offers one: every verdict, the latch, the stop, the
 //! command ceiling, the keep-alive and the exclusivity with `set`.
+//!
+//! [`calibration`] checks the calibration procedures
+//! (`end_effector_calibration.shm/1` §5) of a provider that declares some:
+//! the report, a start, the refusals of a second start, an unknown
+//! procedure and a stale target, the exclusivity with `set`, an abort and
+//! the stop.
 
 use std::{process::Command, time::Duration};
 
@@ -21,7 +27,13 @@ use d1fw_ee_lane::{
     sender::{LaneSender, Ticket},
 };
 
+use d1fw_ee_calibration::{
+    RunState, Status,
+    model::{RequestKind, Run},
+};
+
 use crate::{
+    calibration::{CalibrationDaemon, is},
     host::{Host, SetRequest},
     lane::LaneDaemon,
     process::ProviderProcess,
@@ -515,5 +527,124 @@ pub async fn lane(daemon: &LaneDaemon, host: &Host) -> LaneConformance {
     LaneConformance {
         verdicts: seen,
         ceiling,
+    }
+}
+
+/// What [`calibration`] observed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalibrationConformance {
+    /// The ids of the procedures the provider declares.
+    pub procedures: Vec<String>,
+    /// Every status the provider answered, in order.
+    pub statuses: Vec<Status>,
+}
+
+/// Drive a provider that serves `host`'s side and declares calibration
+/// procedures through `end_effector_calibration.shm/1` §5, with `daemon`
+/// reading its report. `procedure` must be one it declares and must run
+/// for at least one second on the device the provider drives; no run may
+/// stand when this starts. The side must be available.
+///
+/// # Panics
+///
+/// On any rule that does not hold, naming it.
+pub async fn calibration(
+    daemon: &CalibrationDaemon,
+    host: &Host,
+    procedure: &str,
+) -> CalibrationConformance {
+    const WAIT: Duration = Duration::from_secs(3);
+    let descriptor = host.descriptor().expect("an accepted declaration");
+    let report = daemon.until_reported(Duration::from_secs(5)).await;
+    let procedures: Vec<String> = report.procedures.iter().map(|p| p.id.clone()).collect();
+    assert!(
+        procedures.iter().any(|id| id == procedure),
+        "{procedure} is declared: {procedures:?}"
+    );
+    assert!(
+        report
+            .run
+            .as_ref()
+            .is_none_or(|run| run.state != RunState::Running),
+        "no run stands at the start"
+    );
+    let mut statuses = Vec::new();
+    let mut expect = |what: &str, answer: &Result<_, String>, status: Status| {
+        assert!(
+            is(answer, status),
+            "{what}: {answer:?} where {status:?} was due"
+        );
+        statuses.push(status);
+    };
+
+    let (_, answer) = daemon.start_run("no_such_procedure").await;
+    expect("an undeclared procedure", &answer, Status::Unprocessable);
+    let stale = daemon
+        .request(RequestKind::Start {
+            procedure: procedure.to_owned(),
+            run_id: 1,
+            target_instance_id: report.instance_id ^ 1,
+            descriptor_generation: report.descriptor_generation,
+            start_by_mono_ns: d1fw_ee_calibration::monotonic_ns() + 250_000_000,
+        })
+        .await;
+    expect("another provider instance", &stale, Status::StaleTarget);
+    let late = daemon
+        .request(RequestKind::Start {
+            procedure: procedure.to_owned(),
+            run_id: 1,
+            target_instance_id: report.instance_id,
+            descriptor_generation: report.descriptor_generation,
+            start_by_mono_ns: d1fw_ee_calibration::monotonic_ns().saturating_sub(1),
+        })
+        .await;
+    expect("past its start deadline", &late, Status::StaleTarget);
+
+    let (run_id, answer) = daemon.start_run(procedure).await;
+    expect("a start", &answer, Status::Ok);
+    assert_eq!(
+        answer.as_ref().map(|a| a.run_id).ok(),
+        Some(run_id),
+        "the answer names the run"
+    );
+    let running = |run: &Run| run.state == RunState::Running;
+    daemon.until_run(run_id, "running", WAIT, running).await;
+    let (_, again) = daemon.start_run(procedure).await;
+    expect("a second start while a run stands", &again, Status::Refused);
+    if descriptor.capabilities.openness {
+        assert!(
+            host.set(&SetRequest::openness(0.5)).await.is_err(),
+            "a set while a run stands is refused"
+        );
+    }
+    let aborted = daemon.abort().await;
+    expect("an abort", &aborted, Status::Ok);
+    assert_eq!(
+        aborted.as_ref().map(|a| a.run_id).ok(),
+        Some(run_id),
+        "the abort names the run"
+    );
+    let run = daemon
+        .until_run(run_id, "aborted", WAIT, |run| {
+            run.state == RunState::Aborted
+        })
+        .await;
+    assert!(run.report.error.is_some(), "an aborted run says why");
+    let idle = daemon.abort().await;
+    expect("an abort with nothing running", &idle, Status::Ok);
+
+    let (run_id, answer) = daemon.start_run(procedure).await;
+    expect("a start after an abort", &answer, Status::Ok);
+    daemon.until_run(run_id, "running", WAIT, running).await;
+    host.stop().await.expect("a stop is answered");
+    let run = daemon
+        .until_run(run_id, "aborted by a stop", WAIT, |run| {
+            run.state == RunState::Aborted
+        })
+        .await;
+    assert!(run.report.error.is_some(), "a run a stop ended says why");
+    CalibrationConformance {
+        procedures,
+        statuses,
     }
 }
