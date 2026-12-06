@@ -192,6 +192,36 @@ async fn a_silent_writer_is_stopped_once() {
     );
 }
 
+/// A stop takes effect against every lane target not yet applied: one in
+/// flight finishes before the stop runs, one waiting behind it is dropped,
+/// so the device never moves after the stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_lane_target_reaches_the_device_after_a_stop() {
+    let root = ShmRoot::scratch();
+    let side = side(&root).await;
+    side.record
+        .joints_ms
+        .store(150, std::sync::atomic::Ordering::Relaxed);
+    let grant = side.daemon.grant("tss");
+    settle().await;
+    let mut sender = LaneSender::new(&grant.endpoint).unwrap();
+    // The first target is taken and in flight for 150 ms; the second waits
+    // behind it.
+    sender.send(&grant.ticket, &[0.7]).unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    sender.send(&grant.ticket, &[0.3]).unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    side.host.stop().await.expect("the stop is answered");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let motions = side.record.motions.lock().unwrap().clone();
+    assert_eq!(
+        motions.last().map(String::as_str),
+        Some("stop"),
+        "{motions:?}"
+    );
+    assert!(!motions.contains(&"joints 0.3".to_owned()), "{motions:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_soft_kill_stops_the_device_and_refuses_the_lane_by_every_rule() {
     let root = ShmRoot::scratch();

@@ -233,7 +233,7 @@ pub async fn serve(
     let daemon_present = Arc::new(AtomicBool::new(false));
     let (outbound, outbound_receiver) = mpsc::channel();
     let (ready, ready_receiver) = tokio::sync::oneshot::channel();
-    let (joints_sender, joints_receiver) = watch::channel::<Option<JointTargets>>(None);
+    let (motion, joints_receiver) = Motion::new();
     let (redeclare, redeclarations) = mpsc::channel();
     let settled = Arc::new(AtomicU64::new(0));
 
@@ -247,7 +247,7 @@ pub async fn serve(
             stop: Arc::clone(&stop),
             daemon_present: Arc::clone(&daemon_present),
             outbound: outbound.clone(),
-            joints: joints_sender,
+            motion: motion.clone(),
             settled: Arc::clone(&settled),
         };
         std::thread::Builder::new()
@@ -282,6 +282,7 @@ pub async fn serve(
     )));
     handle.tasks.push(tokio::spawn(drive_joints(
         Arc::clone(&provider),
+        motion,
         joints_receiver,
     )));
     if let Some(ticks) = provider.ticks() {
@@ -338,15 +339,84 @@ async fn read_states(
     }
 }
 
-/// Hand the newest joint targets to the provider, one call at a time.
+/// The joint targets the provider is to be driven to (the daemon's or the
+/// lane's), and the stops that void them.
+///
+/// A stop must take effect against every target not yet applied, wherever
+/// it is: one waiting to be taken, one taken but not yet handed to the
+/// provider, one the provider is still applying. The port thread hands a
+/// target over stamped with the count of stops so far, and a stop raises the
+/// count and clears the waiting target ([`Motion::void`]); [`drive_joints`]
+/// applies a target only under the motion turn and only if no stop came
+/// after it, and a stop runs the provider's `stop` under the same turn
+/// ([`Motion::stopping`]), so it waits for a call in flight and no call
+/// follows it.
+#[derive(Clone)]
+struct Motion {
+    targets: watch::Sender<Option<(u64, JointTargets)>>,
+    stops: Arc<AtomicU64>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Motion {
+    fn new() -> (Self, watch::Receiver<Option<(u64, JointTargets)>>) {
+        let (targets, receiver) = watch::channel(None);
+        let motion = Self {
+            targets,
+            stops: Arc::new(AtomicU64::new(0)),
+            turn: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        (motion, receiver)
+    }
+
+    /// Hand `targets` to [`drive_joints`], replacing any not yet taken.
+    fn drive(&self, targets: JointTargets) {
+        let stops = self.stops.load(Ordering::Acquire);
+        self.targets.send_replace(Some((stops, targets)));
+    }
+
+    /// A stop: no target handed over before it is applied from now on.
+    fn void(&self) {
+        self.stops.fetch_add(1, Ordering::AcqRel);
+        self.targets.send_replace(None);
+    }
+
+    /// Run `stop` (the provider's) once a `joints` call in flight has
+    /// returned. Call [`Motion::void`] first, on the port thread.
+    async fn stopping<T>(&self, stop: impl Future<Output = T>) -> T {
+        let _turn = self.turn.lock().await;
+        stop.await
+    }
+
+    /// Void the targets and run the provider's stop on `runtime`.
+    fn stop(&self, context: &PortContext, why: &'static str) {
+        self.void();
+        let motion = self.clone();
+        let provider = Arc::clone(&context.provider);
+        context.runtime.spawn(async move {
+            if let Err(error) = motion.stopping(provider.stop()).await {
+                warn!(%error, "{why} failed");
+            }
+        });
+    }
+}
+
+/// Hand the newest joint targets to the provider, one call at a time, none
+/// after a stop that came after it ([`Motion`]).
 async fn drive_joints(
     provider: Arc<dyn Provider>,
-    mut targets: watch::Receiver<Option<JointTargets>>,
+    motion: Motion,
+    mut targets: watch::Receiver<Option<(u64, JointTargets)>>,
 ) {
     while targets.changed().await.is_ok() {
-        let Some(command) = targets.borrow_and_update().clone() else {
+        let Some((stops, command)) = targets.borrow_and_update().clone() else {
             continue;
         };
+        let _turn = motion.turn.lock().await;
+        if motion.stops.load(Ordering::Acquire) != stops {
+            debug!("joint targets dropped: a stop came after them");
+            continue;
+        }
         if let Err(error) = provider.joints(command.targets, command.timestamp_us).await {
             debug!(%error, "joint targets refused by the provider");
         }
@@ -371,7 +441,7 @@ struct PortContext {
     stop: Arc<AtomicBool>,
     daemon_present: Arc<AtomicBool>,
     outbound: mpsc::Sender<Outbound>,
-    joints: watch::Sender<Option<JointTargets>>,
+    motion: Motion,
     /// Counts the commands that completed; see [`read_states`].
     settled: Arc<AtomicU64>,
 }
@@ -703,15 +773,10 @@ fn run_ports(
         if let Some(lane) = &mut lane {
             let outcome = lane.step(generation);
             if let Some(targets) = outcome.deliver {
-                context.joints.send_replace(Some(targets));
+                context.motion.drive(targets);
             }
             if outcome.stop {
-                let provider = Arc::clone(&context.provider);
-                context.runtime.spawn(async move {
-                    if let Err(error) = provider.stop().await {
-                        warn!(%error, "stop on a lapsed lane failed");
-                    }
-                });
+                context.motion.stop(&context, "stop on a lapsed lane");
             }
         }
         receive_joints(open, &context, generation, lane.as_ref());
@@ -855,12 +920,9 @@ fn receive_control(
             if let Some(lane) = lane.as_deref_mut() {
                 lane.stop();
             }
-            let provider = Arc::clone(&context.provider);
-            context.runtime.spawn(async move {
-                if let Err(error) = provider.stop().await {
-                    warn!(%error, "stop on the daemon's stop generation failed");
-                }
-            });
+            context
+                .motion
+                .stop(context, "stop on the daemon's stop generation");
         }
     }
     let present = daemon
@@ -914,7 +976,7 @@ fn receive_joints(
     } else if let Err(error) = check_joints(&context.descriptor, &targets.targets) {
         warn!(%error, "joint targets refused");
     } else {
-        context.joints.send_replace(Some(targets));
+        context.motion.drive(targets);
     }
 }
 
@@ -1030,10 +1092,14 @@ fn dispatch_command(
     let provider = Arc::clone(&context.provider);
     let outbound = context.outbound.clone();
     let settled = Arc::clone(&context.settled);
+    let motion = context.motion.clone();
+    if set.is_none() {
+        motion.void();
+    }
     context.runtime.spawn(async move {
         let outcome = match set {
             Some(set) => provider.set(set).await,
-            None => provider.stop().await,
+            None => motion.stopping(provider.stop()).await,
         };
         settled.fetch_add(1, Ordering::AcqRel);
         let _ = outbound.send(Outbound::State(settled_state(provider.as_ref()).await));
@@ -1121,5 +1187,59 @@ fn receive_faults(
                 warn!(?error, "fault response send failed");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TestProvider;
+
+    fn targets(value: f64) -> JointTargets {
+        JointTargets {
+            target_instance_id: 1,
+            descriptor_generation: 1,
+            issued_mono_ns: 0,
+            timestamp_us: 0,
+            targets: vec![value],
+        }
+    }
+
+    /// A stop voids every target not yet applied: the one in flight returns
+    /// before the stop runs, the one waiting behind it is never applied, and
+    /// a target handed over after the stop drives again.
+    #[tokio::test]
+    async fn no_joint_target_is_applied_after_a_stop_that_followed_it() {
+        let provider = TestProvider::default();
+        let record = provider.record();
+        record.joints_ms.store(100, Ordering::Relaxed);
+        let provider: Arc<dyn Provider> = Arc::new(provider);
+        let (motion, receiver) = Motion::new();
+        let driver = tokio::spawn(drive_joints(
+            Arc::clone(&provider),
+            motion.clone(),
+            receiver,
+        ));
+
+        motion.drive(targets(0.7));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        motion.drive(targets(0.3));
+        // As the port thread does: void at once, stop under the turn.
+        motion.void();
+        motion.stopping(provider.stop()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            *record.motions.lock().unwrap(),
+            ["joints 0.7", "stop"],
+            "the call in flight finished first, the waiting target was dropped"
+        );
+
+        motion.drive(targets(0.5));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            record.motions.lock().unwrap().last().map(String::as_str),
+            Some("joints 0.5")
+        );
+        driver.abort();
     }
 }

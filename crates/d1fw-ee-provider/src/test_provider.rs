@@ -56,6 +56,11 @@ pub struct TestRecord {
     pub fail_next_set: Mutex<Option<ProviderError>>,
     /// How long a `set` with `wait` takes, milliseconds.
     pub stroke_ms: AtomicU64,
+    /// How long a `joints` call takes before it moves the jaw, milliseconds.
+    pub joints_ms: AtomicU64,
+    /// Every `joints` and `stop` as it completed, in that order: `joints`
+    /// with its first target, or `stop`.
+    pub motions: Mutex<Vec<String>>,
     /// The jaw position, radians.
     position: Mutex<f64>,
 }
@@ -177,6 +182,15 @@ impl Provider for TestProvider {
 
     async fn joints(&self, targets: Vec<f64>, timestamp_us: u64) -> Result<(), ProviderError> {
         let position = targets.first().copied().unwrap_or(OPEN_RAD);
+        let delay = self.record.joints_ms.load(Ordering::Relaxed);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        self.record
+            .motions
+            .lock()
+            .expect("lock")
+            .push(format!("joints {position}"));
         self.record
             .joints
             .lock()
@@ -206,6 +220,11 @@ impl Provider for TestProvider {
 
     async fn stop(&self) -> Result<(), ProviderError> {
         self.record.stops.fetch_add(1, Ordering::Relaxed);
+        self.record
+            .motions
+            .lock()
+            .expect("lock")
+            .push("stop".to_owned());
         Ok(())
     }
 

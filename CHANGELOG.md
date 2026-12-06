@@ -28,6 +28,18 @@ versions follow `0.x` SemVer (README, "Versions").
 - `deploy/`: the `d1-ee-lane` group (sysusers.d) and the
   `/run/d1-ee-lane` socket directory (tmpfiles.d); the provider unit may
   write there.
+- `TestRecord::joints_ms` and `TestRecord::motions`: a test can slow the
+  test provider's `joints` and read the order of its `joints` and `stop`
+  calls.
+
+### Fixed
+
+- A stop now takes effect against every joint target not yet applied, the
+  daemon's or the lane's: a target waiting to be taken is dropped, and a
+  `joints` call in flight returns before `Provider::stop` runs, so the
+  provider is never driven after a stop that came after the target. Before,
+  a lane datagram taken in the same wake as a stop, or one waiting behind a
+  call in flight, could drive the stopped device again.
 
 ## [0.3.1] - 2026-11-15
 
